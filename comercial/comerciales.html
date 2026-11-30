@@ -166,6 +166,14 @@
   .lqtop button:hover{background:rgba(255,255,255,.3)}
   .lqtop button.x{width:31px;height:31px;border-radius:50%;padding:0;font-size:15px}
   .lqbody{padding:18px 20px 26px;max-height:calc(100vh - 120px);overflow:auto}
+  .lqconf{display:flex;gap:10px;justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
+  .lqconf button{font-family:inherit;border:0;border-radius:11px;padding:12px 20px;font-size:14px;font-weight:900;cursor:pointer}
+  .lqconf .no{background:#E3EAEA;color:#2B3A3A}
+  .lqconf .no:hover{background:#D2DCDC}
+  .lqconf .si{background:var(--teal);color:#fff}
+  .lqconf .si:hover{filter:brightness(1.08)}
+  .lqconf .si.peligro{background:#B3261E}
+  .lqbody .aviso{background:#FDECEA;border:1px solid #F3C6C2;color:#7A1C16;border-radius:12px;padding:12px 14px;margin:0 0 12px;font-size:13.5px;line-height:1.5}
   .lqestado{font-size:13px;padding:11px 14px;border-radius:11px;margin-bottom:16px;line-height:1.5}
   .lqestado.cerrado{background:#DFF1EE;border:1px solid #A9DBD4;color:var(--teal-deep)}
   .lqestado.abierto{background:#FFF6E5;border:1px solid #F0DAA8;color:#6B4E06}
@@ -911,7 +919,7 @@ function comiSegRender(cfg){
 /* ===== Liquidación por mes: ver el desglose completo y congelarlo =====
    Mientras el mes está abierto se recalcula en vivo (facturado, cobrado, nivel, salud). Al liquidar
    se guarda el cierre en Odoo y a partir de ahí la tabla muestra SIEMPRE lo congelado. */
-function lqCerrarWin(){ const h=document.getElementById("lqHost"); if(h)h.remove(); }
+function lqCerrarWin(){ var r=window._lqResp; window._lqResp=null; if(r)r(false); /* cerrar = cancelar */ const h=document.getElementById("lqHost"); if(h)h.remove(); }
 function lqHost(){ let h=document.getElementById("lqHost"); if(!h){ h=document.createElement("div"); h.id="lqHost"; document.body.appendChild(h); } return h; }
 function lqWin(titulo,cuerpo,acciones){
   lqHost().innerHTML=`<div class="lqback" onclick="if(event.target===this)lqCerrarWin()"><div class="lqwin">
@@ -955,15 +963,31 @@ async function lqCompletar(mes){
     otoast(MESLBL(mes)+": ya muestra nivel y salud", true);
   }catch(e){ const b=document.getElementById("lqBody"); if(b)b.innerHTML='<div class="errbox">No pude calcularlo: '+esc(e.message)+'</div>'; }
 }
+/* Confirmar DENTRO de la pantalla, nunca con el confirm() del navegador: Chrome ofrece
+   «no permitir que esta página cree más diálogos» y desde ese momento todo confirm()
+   devuelve NO solo, sin mostrar nada, y el botón parece no hacer nada. */
+function lqConfirmar(titulo,cuerpo,textoSi,peligro){
+  return new Promise(function(res){
+    var listo=false;
+    window._lqResp=function(v){ if(listo)return; listo=true; window._lqResp=null; if(!v)lqCerrarWin(); res(!!v); };
+    lqWin(titulo, cuerpo+
+      '<div class="lqconf"><button class="no" onclick="_lqResp(false)">Cancelar</button>'+
+      '<button class="si'+(peligro?' peligro':'')+'" onclick="_lqResp(true)">'+esc(textoSi)+'</button></div>', "");
+  });
+}
 async function lqLiquidar(mes){
   const enCurso = mes===COMI.curM;
   // Liquidar un fin de semana o un lunes temprano congela la foto con la actividad del día en cero.
   // La constancia ya se corrige sola (toma el último día hábil), pero el cobro y el vencido no.
   const _h=EYG.argToday?EYG.argToday():new Date().toISOString().slice(0,10);
   const _d=new Date(_h+"T12:00:00").getDay();
-  if(enCurso && (_d===0||_d===6) && !confirm("Hoy es "+(_d===6?"sábado":"domingo")+".\n\nLiquidar un fin de semana congela la foto con la cobranza del viernes: los pagos del lunes no van a estar. Conviene hacerlo un día hábil.\n\n¿Liquidar igual?")) return;
-  if(!confirm("¿Liquidar "+MESLBL(mes)+"?\n\nSe congelan el facturado, el nivel y la salud de cada comercial: ese pasa a ser el número que se paga y deja de actualizarse."+
-    (enCurso?"\n\n⚠️ "+MESLBL(mes)+" es el MES EN CURSO: todavía puede facturarse y cobrarse más.":"")+"\n\nSe puede reabrir hasta que lo marques como pagado.")) return;
+  var _av="";
+  if(enCurso && (_d===0||_d===6)) _av+='<div class="aviso">Hoy es '+(_d===6?"sábado":"domingo")+'. Liquidar un fin de semana congela la foto con la cobranza del viernes: los pagos del lunes no van a estar. Conviene hacerlo un día hábil.</div>';
+  if(enCurso) _av+='<div class="aviso">'+esc(MESLBL(mes))+' es el <b>mes en curso</b>: todavía puede facturarse y cobrarse más.</div>';
+  if(!await lqConfirmar("Liquidar · "+MESLBL(mes), _av+
+      "<p>Se congelan el facturado, el nivel y la salud de cada comercial: ese pasa a ser el número que se paga y deja de actualizarse.</p>"+
+      "<p>Se puede reabrir hasta que lo marques como pagado.</p>",
+      "Liquidar "+MESLBL(mes))) return;
   lqWin("Liquidando · "+MESLBL(mes),'<div class="comi-note"><span class="spin-sm"></span> Calculando el cierre…</div>',"");
   try{
     const cfg=comiReadKnobs();
@@ -980,7 +1004,9 @@ async function lqLiquidar(mes){
   }catch(e){ const b=document.getElementById("lqBody"); if(b)b.innerHTML='<div class="errbox">No se pudo liquidar: '+esc(e.message)+'</div>'; }
 }
 async function lqPagado(mes){
-  if(!confirm("¿Marcar "+MESLBL(mes)+" como PAGADO?\n\nDesde ese momento la liquidación queda congelada para siempre: ya no se puede reabrir ni volver a liquidar desde ninguna pantalla.")) return;
+  if(!await lqConfirmar("Marcar como pagado · "+MESLBL(mes),
+      '<div class="aviso">Desde ese momento la liquidación queda congelada <b>para siempre</b>: ya no se puede reabrir ni volver a liquidar desde ninguna pantalla.</div>',
+      "Sí, ya se pagó", true)) return;
   try{
     COMI.pagados=await EYGLIQ.pagadoMarcar(mes);
     otoast(MESLBL(mes)+" marcado como pagado ✓", true);
@@ -989,7 +1015,10 @@ async function lqPagado(mes){
 }
 async function lqReabrir(mes){
   if((COMI.pagados||[]).includes(mes)){ otoast(MESLBL(mes)+" ya está pagado: no se puede reabrir."); return; }
-  if(!confirm("¿Reabrir "+MESLBL(mes)+"?\n\nVuelve a recalcularse solo. El cierre guardado queda de respaldo.\n\nUsalo sólo si todavía NO se pagó: si ya se pagó, marcalo como pagado.")) return;
+  if(!await lqConfirmar("Reabrir · "+MESLBL(mes),
+      "<p>Vuelve a recalcularse solo. El cierre guardado queda de respaldo.</p>"+
+      '<div class="aviso">Usalo sólo si todavía <b>NO se pagó</b>. Si ya se pagó, marcalo como pagado.</div>',
+      "Reabrir "+MESLBL(mes))) return;
   try{
     await EYGLIQ.cierreReabrir(mes);
     delete COMI.cierres[mes]; COMI.cerrados=COMI.cerrados.filter(m=>m!==mes);
