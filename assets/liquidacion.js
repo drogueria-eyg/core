@@ -550,7 +550,12 @@ function docHTML(data,cerrado){
   cs.forEach(r=>{ r.config=data.config; r.mes=data.mes; r.metaCrec=(data.config&&data.config.metaCrecimiento); });
   return `<div class="lqdoc">
     <div class="lqestado ${cerrado?"cerrado":"abierto"}">${cerrado
-      ? `🔒 <b>Mes liquidado</b> — congelado el ${esc(data.liquidadoEl||data.generado)}. Estos números ya no cambian.`
+      ? `🔒 <b>Mes liquidado</b> — congelado el ${esc(data.liquidadoEl||data.generado)}${
+          data.liquidadoPor?" por "+esc(data.liquidadoPor):""}. Estos números ya no cambian.${
+          /* si este cierre reemplaza a otro, la hoja lo dice: un papel de plata tiene que explicarse solo */
+          data.correccionDe?`<br><span style="opacity:.85">Reemplaza el cierre del ${
+            esc(data.correccionDe.cierreAnterior||"?")}${data.correccionDe.por?" de "+esc(data.correccionDe.por):""}${
+            data.correccionDe.motivo?" — "+esc(data.correccionDe.motivo):""}.</span>`:""}`
       : `🔓 <b>Mes abierto</b> — se recalcula cada vez que se abre. Al apretar <b>Liquidar</b> queda congelado.`}</div>
     <div class="lqres">
       <table class="lqrt">
