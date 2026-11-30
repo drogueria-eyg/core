@@ -99,6 +99,14 @@ async function pagadoMarcar(mes){
   return p;
 }
 async function cierreGuardar(mes,data){
+  // Un cierre SIN comerciales no es un cierre. El 27/11/2026 octubre quedó congelado vacío
+  // ($0, cero comerciales) porque la pantalla todavía no había terminado de cargar la
+  // facturación: sin el mes en COMI.monthly, las cinco quedaron "excluidas por no facturar".
+  // Esta puerta es del motor, así que protege a cualquier pantalla que quiera guardar.
+  const _n=((data&&data.comerciales)||[]).length;
+  if(!_n) throw new Error("No se guarda el cierre de "+mes+": el cálculo no devolvió ninguna comercial. Casi siempre es que la facturación todavía no terminó de cargar. Recargá la pantalla y volvé a liquidar.");
+  const _tot=data.comerciales.reduce((a,r)=>a+(+r.comiFinal||0),0);
+  if(!(_tot>0)) throw new Error("No se guarda el cierre de "+mes+": la comisión total daría $0. Revisá que la facturación del mes esté cargada antes de congelar.");
   // se relee TODO de Odoo justo antes de escribir: otra pestaña (u otra persona) pudo haberlo
   // liquidado o pagado mientras esta pantalla calculaba.
   if((await pagadosLeer()).includes(mes)) throw new Error("Este mes ya está PAGADO: no se puede volver a liquidar.");

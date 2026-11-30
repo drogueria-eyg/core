@@ -105,11 +105,11 @@ probar(await p === true, "la primera respuesta es la que vale");
 /* 6 · el camino completo: Liquidar octubre llega al cálculo */
 if (F.COMI) {
   F.COMI.curM = "2026-11";
-  F.COMI.sellers = F.COMI.sellers || [];
-  F.COMI.monthly = F.COMI.monthly || {};
-  F.COMI.ticket = F.COMI.ticket || {};
-  F.COMI.cierres = F.COMI.cierres || {};
-  F.COMI.cerrados = F.COMI.cerrados || [];
+  F.COMI.sellers = [{ uid: 18, name: "Natividad Sanchez" }];
+  F.COMI.monthly = { 18: { "2026-10": 116504966.9, "2026-11": 90000000 } };
+  F.COMI.ticket = { 18: 300000 };
+  F.COMI.cierres = {};
+  F.COMI.cerrados = [];
 }
 const tarea = F.lqLiquidar("2026-10");
 await new Promise(r => setTimeout(r, 0));
@@ -129,6 +129,17 @@ probar(cuerpo().includes("mes en curso"), "avisa cuando el mes todavía está ab
 probar(cuerpo().includes("domingo"), "avisa cuando se liquida un fin de semana");
 if (typeof window._lqResp === "function") window._lqResp(false);
 await t2;
+
+/* 8 · sin la facturación cargada NO pregunta ni calcula: avisa.
+   Así se congeló octubre vacío el 27/11/2026, en $0 y con cero comerciales. */
+EYG.argToday = () => "2026-11-30";
+if (F.COMI) F.COMI.monthly = {};
+const t3 = F.lqLiquidar("2026-10");
+await new Promise(r => setTimeout(r, 0));
+probar(cuerpo().includes("sin ninguna comercial"),
+  "sin la facturación cargada avisa en vez de congelar un mes vacío");
+probar(!cuerpo().includes("_lqResp"), "y no pregunta: no hay nada que confirmar");
+await t3;
 
 if (arranque) console.log("\n  (el arranque de la pantalla cortó en: " + arranque.message + " — esperable sin navegador real)");
 console.log("\n" + (fallas ? "⚠ " + fallas + " falla(s)" : "✓ la confirmación de Liquidar funciona sin depender del navegador"));
