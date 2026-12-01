@@ -912,6 +912,62 @@ async function refrescarStockOpo(){
 
 function vigente(o){ return (!o.hasta || o.hasta>=hoy()); }
 
+/* ===================== ⏰ VENCIDAS (1/12/2026, Diego: "deberíamos poder ver si hay ofertas o descuentos
+   vencidos, para que no se nos pase por alto") =====================
+   Una oferta vencida NO la aplica nadie: el motor ignora la línea y el precio vuelve al de la categoría
+   (caso Frevia, 1/12: su escalera 33/37 venció el 30/11 y 2+ pasó a salir 47%). Antes no había ninguna
+   tarjeta que lo dijera: el 1/12 había 63 de 65 ofertas de Oportunidades y 114 líneas de la capa vencidas.
+   Cuenta las de Oportunidades (sin las superofertas de contado), los combos/ofertas del panel y la capa
+   (las tres listas). Al tocarla quedan a la vista sólo las vencidas y las que vencen en 7 días, cada una
+   con su Editar (para extender la vigencia) y su Quitar. */
+const esVenc=h=>!!h && h<hoy();
+const venceProx=h=>{ if(!h) return false; const L=new Date(Date.now()+7*864e5-3*3600e3).toISOString().slice(0,10); return h>=hoy() && h<=L; };
+const vencFoco=(h,pausada)=>esVenc(h) || (!pausada && venceProx(h));   // lo que se ve con la tarjeta tocada
+function vencidasCuenta(){
+  const R=rgUserRules().filter(o=>!o.contado), O=OFERTAS.filter(o=>o&&o.tipo);
+  const capaOk=CAPA_OK===true, C=capaOk?[1,2,3].flatMap(t=>CAPA[t].filter(e=>!e.espejo)):[];
+  return { op:R.filter(o=>esVenc(o.hasta)).length, cb:O.filter(o=>esVenc(o.hasta)).length, cp:capaOk?C.filter(e=>esVenc(e.hasta)).length:null,
+    px:R.filter(o=>!o.pausada&&venceProx(o.hasta)).length+O.filter(o=>!o.pausada&&venceProx(o.hasta)).length+C.filter(e=>!e.pausado&&venceProx(e.hasta)).length };
+}
+function kpiVencidas(){
+  const c=vencidasCuenta();
+  if(c.cp==null) return kpi("vencidas","⏰ Vencidas","…","revisando…","");
+  const n=c.op+c.cb+c.cp;
+  const partes=[c.op?c.op+" de Oportunidades":"", c.cb?c.cb+" combo"+(c.cb===1?"":"s"):"", c.cp?c.cp+" de la capa":""].filter(Boolean).join(" · ");
+  const sub=(n?"ya no se aplican: "+partes:"ninguna vencida")+(c.px?" · "+c.px+" vence"+(c.px===1?"":"n")+" en 7 días":"");
+  return kpi("vencidas","⏰ Vencidas",n,sub,n?"alerta":(c.px?"oro":"bien"));
+}
+function vencAvisoFoco(){
+  if(FOCO!=="vencidas") return "";
+  return `<div style="margin:0 0 10px;padding:10px 14px;border-radius:12px;background:#FFF9F8;border:1px solid #F0C9C4;font-size:13px">⏰ <b>Ofertas y escaleras vencidas</b> (y las que vencen en los próximos 7 días). Una vencida <b>ya no se aplica</b>: el precio volvió al de la categoría. Tocá <b>Editar</b> para extender la vigencia o <b>Quitar</b> si ya no va. Están en las dos secciones de abajo: Ofertas y descuentos, y Escaleras y precios especiales (con sus tres listas).</div>`;
+}
+/* ===================== 🖼️ PLACAS: una sola tarjeta (1/12/2026) =====================
+   Antes eran tres (Sin placa, Placas desactualizadas, Precios de placa) y ocupaban un tercio del tablero.
+   Ahora es una: el número es lo que hay que hacer (placas desactualizadas + ofertas nuevas sin imagen) y
+   al tocarla se elige cuál de los tres detalles ver (son los mismos de siempre). */
+function pcHorasSinCorrer(){
+  const ahoraAR=new Date(Date.now()-3*3600e3).toISOString().slice(0,16).replace("T"," ");
+  return PC&&PC.act?(new Date(ahoraAR.replace(" ","T")+"Z")-new Date(String(PC.act).replace(" ","T")+"Z"))/36e5:99;
+}
+function kpiPlacasTodo(){
+  const btn=(cls,n,sub,t)=>`<button class="kpi ${cls}" onclick="abrirPlacasMenu()" title="${esc(t||"Placas desactualizadas, ofertas nuevas sin imagen y precios de placa. Tocá para elegir qué ver.")}"><span class="l">🖼️ Placas</span><div class="n">${n}</div><div class="s">${esc(sub)}</div></button>`;
+  if(!PC || CAPA_OK!==true || !CAPA_KPI) return btn("","…","revisando…");
+  if(pcHorasSinCorrer()>3) return btn("alerta","⚠","el control de placas no corre: avisá a sistemas","El control de placas no está corriendo.");
+  const A=Object.values(PC.alertas||{}), des=A.length, pau=A.filter(a=>a.pauso).length;
+  const nu=spLista().filter(x=>x.nueva).length;
+  const C=Object.values(PC.cong||{}), malo=C.filter(c=>(c.est||[]).some(e=>e==="bajo_costo")).length, rev=C.filter(c=>(c.est||[]).length).length;
+  const sub=[des?des+" desactualizada"+(des===1?"":"s")+(pau?" ("+pau+" pausada"+(pau===1?"":"s")+")":""):"",
+             nu?nu+" nueva"+(nu===1?"":"s")+" sin imagen":"", rev?rev+" con margen a revisar":""].filter(Boolean).join(" · ")||"todas al día";
+  return btn((des||nu||malo)?"alerta":rev?"oro":"bien", des+nu, sub);
+}
+window.abrirPlacasMenu=async()=>{
+  document.getElementById("modal").innerHTML=`<div class="scrim" onclick="if(event.target===this)cerrarModal()"><div class="modal" style="max-width:760px">
+    <div class="mh"><h3>🖼️ Placas</h3><span style="margin-left:auto"><button class="btn ghost sm" onclick="cerrarModal()">Cerrar</button></span></div>
+    <div class="mb"><div class="hint2" style="margin:0">Elegí qué querés ver.</div>
+      <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:0">${kpiPlacas()}${kpiSinPlaca()}${kpiCongelados()}</div>
+      <div class="hint2" style="margin:0"><b>Desactualizadas:</b> el precio cambió desde que se subió la placa (el control pausa la oferta hasta corregirla). <b>Sin placa:</b> ofertas nuevas sin imagen. <b>Precios de placa:</b> ofertas que publican el precio de su placa hasta vencer; acá se vigila su margen.</div>
+    </div></div></div>`;
+};
 /* ============ PANEL DE MÉTRICAS ============
    Cinco números que contestan "¿hay algo que atender?" sin leer una sola fila. El primero es
    el que importa: ofertas que se están vendiendo POR DEBAJO DEL COSTO. Cada uno filtra la
@@ -1168,8 +1224,9 @@ function filaCapa(e){
 }
 function capaSeccion(){
   if(CAPA_OK!==true) return CAPA_OK==="error"?`<div class="empty">No pude leer la capa del Motor.</div>`:`<div class="empty">Leyendo la capa del Motor…</div>`;
-  const tabs=[1,2,3].map(t=>{ const n=CAPA[t].filter(e=>!e.espejo).length; return `<span class="fchip ${CAPA_TIER===t?"on":""}" onclick="capaTab(${t})">${t===1?"💊":t===2?"🏨":"🏥"} ${EYGCapa.TIER_NOM[t]} <b>${n}</b></span>`; }).join("");
-  const lista=CAPA[CAPA_TIER].filter(e=>!e.espejo).filter(qCapa);
+  const fV=e=>FOCO!=="vencidas"||vencFoco(e.hasta,e.pausado);
+  const tabs=[1,2,3].map(t=>{ const n=CAPA[t].filter(e=>!e.espejo).filter(fV).length; return `<span class="fchip ${CAPA_TIER===t?"on":""}" onclick="capaTab(${t})">${t===1?"💊":t===2?"🏨":"🏥"} ${EYGCapa.TIER_NOM[t]} <b>${n}</b></span>`; }).join("");
+  const lista=CAPA[CAPA_TIER].filter(e=>!e.espejo).filter(fV).filter(qCapa);
   const esp=CAPA[CAPA_TIER].filter(e=>e.espejo).length;
   const MAX=150;
   return `<div class="fbar">${tabs}</div>
@@ -2713,34 +2770,37 @@ function render(){
   // ---- métricas ----
   const ofActivas=[...combosT.filter(o=>!o._venc&&!o._agotada), ...singlesT.filter(o=>!o._venc&&!o._agotada)];
   const reglasAct=rulesT.filter(o=>rgEstado(o).c==='act');
-  const perdOf=[...combosT,...singlesT].filter(o=>enPerdida(o,false));
-  const perdRg=rulesT.filter(o=>enPerdida(o,true));
+  // vencidas fuera de "en pérdida" y "sin stock": no se aplican, van a su propia tarjeta (1/12/2026)
+  const perdOf=[...combosT,...singlesT].filter(o=>!o._venc&&enPerdida(o,false));
+  const perdRg=rulesT.filter(o=>rgEstado(o).c!=='ven'&&enPerdida(o,true));
   const nPerd=perdOf.length+perdRg.length;
-  const agot=[...combosT,...singlesT].filter(o=>o._agotada).length
-    + rulesT.filter(o=>o.tipo==='p'&&STOCK_T[o.target]!=null&&STOCK_T[o.target]<=0).length;
+  const agot=[...combosT,...singlesT].filter(o=>!o._venc&&o._agotada).length
+    + rulesT.filter(o=>rgEstado(o).c!=='ven'&&o.tipo==='p'&&STOCK_T[o.target]!=null&&STOCK_T[o.target]<=0).length;
   const nOfTot=ofActivas.length+reglasAct.length;
-  const kpis=pvpBanner()+`<div class="kpiw"><div class="kpigrp">Ofertas</div><div class="kpis">
+  /* TABLERO (1/12/2026, Diego: "analizá las tarjetas y fijate las que sean verdaderamente necesarias"):
+     arriba lo que pide hacer algo (vencidas, en pérdida, placas, sin stock); abajo cómo vamos (activas,
+     lo que se compra, bajas de costo, stock para liquidar). Las 3 de placas pasaron a ser una. */
+  const kpis=pvpBanner()+`<div class="kpiw"><div class="kpigrp">Para atender</div><div class="kpis">
+    ${kpiVencidas()}
+    ${(()=>{ const cp=(CAPA_KPI&&!CAPA_KPI.error)?CAPA_KPI.perdida.length:0, n=nPerd+cp;
+      return kpi("perdida","🔴 En pérdida",n,n?(nPerd+" de Oportunidades · "+(CAPA_KPI?(CAPA_KPI.error?"capa sin leer":cp+" de la capa"):"… de la capa")):"ninguna bajo costo",n?"alerta":"bien"); })()}
+    ${kpiPlacasTodo()}
+    ${(()=>{ const cs=(CAPA_KPI&&!CAPA_KPI.error)?CAPA_KPI.sinStock:0, n=agot+cs;
+      return kpi("agotadas","⛔ Sin stock",n,n?(agot+" de Oportunidades · "+(CAPA_KPI?(CAPA_KPI.error?"capa sin leer":cs+" de la capa"):"… de la capa")+" · las comerciales no las ven"):"todas con stock",n?"apagado":"bien"); })()}
+  </div><div class="kpigrp">Ofertas y oportunidades</div><div class="kpis">
     ${kpi("ofertas","🏷️ Ofertas activas",
       (CAPA_KPI&&!CAPA_KPI.error)?nOfTot+CAPA_KPI.conStock:nOfTot,
       nOfTot+" de Oportunidades · "+(!CAPA_KPI?"… de la capa":CAPA_KPI.error?"capa sin leer":(CAPA_KPI.conStock+" de la capa ("+CAPA_KPI.placa+" con placa)")),"")}
     ${kpiRendimiento()}
-    ${(()=>{ const cp=(CAPA_KPI&&!CAPA_KPI.error)?CAPA_KPI.perdida.length:0, n=nPerd+cp;
-      return kpi("perdida","🔴 En pérdida",n,n?(nPerd+" de Oportunidades · "+(CAPA_KPI?(CAPA_KPI.error?"capa sin leer":cp+" de la capa"):"… de la capa")):"ninguna bajo costo",n?"alerta":"bien"); })()}
-    ${(()=>{ const cs=(CAPA_KPI&&!CAPA_KPI.error)?CAPA_KPI.sinStock:0, n=agot+cs;
-      return kpi("agotadas","⛔ Sin stock",n,n?(agot+" de Oportunidades · "+(CAPA_KPI?(CAPA_KPI.error?"capa sin leer":cs+" de la capa"):"… de la capa")):"todas con stock",n?"apagado":"bien"); })()}
-  </div><div class="kpigrp">Para hacer</div><div class="kpis">
-    ${kpiSinPlaca()}
-    ${kpiPlacas()}
-    ${kpiCongelados()}
     ${kpi("costo","💡 Bajas de costo",opoVis.length,ocultasCosto.length?(ocultasCosto.length+" ocultas"):"bajas de costo nuevas","oro")}
     ${kpi("stock","📦 Stock para liquidar",stockLoading?"…":stkAll.length,"por vencer, sobrestock","")}
   </div></div>`;
   // ---- el foco de un KPI filtra las secciones ----
   const ver=s=>!FOCO||FOCO===s;
-  const soloPerd=FOCO==="perdida", soloAgot=FOCO==="agotadas";
-  const fOf=o=>(soloPerd?enPerdida(o,false):soloAgot?!!o._agotada:true);
-  const fRg=o=>(soloPerd?enPerdida(o,true):soloAgot?(o.tipo==='p'&&STOCK_T[o.target]!=null&&STOCK_T[o.target]<=0):true);
-  const verOf=ver("ofertas")||soloPerd||soloAgot;
+  const soloPerd=FOCO==="perdida", soloAgot=FOCO==="agotadas", soloVenc=FOCO==="vencidas";
+  const fOf=o=>(soloPerd?(!o._venc&&enPerdida(o,false)):soloAgot?(!o._venc&&!!o._agotada):soloVenc?vencFoco(o.hasta,o.pausada):true);
+  const fRg=o=>(soloPerd?(rgEstado(o).c!=='ven'&&enPerdida(o,true)):soloAgot?(rgEstado(o).c!=='ven'&&o.tipo==='p'&&STOCK_T[o.target]!=null&&STOCK_T[o.target]<=0):soloVenc?(!o.contado&&vencFoco(o.hasta,o.pausada)):true);
+  const verOf=ver("ofertas")||soloPerd||soloAgot||soloVenc;
   // ---- y encima de todo, el buscador ----
   const combos0=combosT.filter(qOferta).filter(fOf), singles0=singlesT.filter(qOferta).filter(fOf);
   const rules0=rulesT.filter(qRegla).filter(fRg);
@@ -2787,7 +2847,7 @@ function render(){
   // si la fila que lo anclaba no se dibujó (una búsqueda o un filtro la dejó afuera), el
   // editor sale arriba: nunca se pierde un borrador a medio escribir.
   // la sección de la capa se arma ANTES: si el editor está anclado ahí, no tiene que salir también arriba
-  const capaBody = (!FOCO||FOCO==="ofertas") ? edIn("capa")+capaSeccion() : "";
+  const capaBody = (!FOCO||FOCO==="ofertas"||FOCO==="vencidas") ? edIn("capa")+capaSeccion() : "";
   const editorTop = "";
   cont.innerHTML=`
     <div class="intro">
@@ -2810,10 +2870,10 @@ function render(){
     ${(!FOCO||FOCO==="ofertas")&&window.EYGContado&&EYGContado.n()?sec("contado","💵 Superofertas de contado · farmacias", String(EYGContado.n()), EYGContado.html()):""}
     ${ver("costo")?sec("costo","💡 Oportunidades por costo", cnt(opos.length,opoVis.length), costoBody):""}
     ${ver("stock")?sec("stock","📦 Oportunidades por stock", stockLoading?"…":cnt(oStock.length,stkAll.length), osBody, `<button class="btn ghost sm" onclick="refrescarStockOpo()" ${stockLoading?"disabled":""}>🔄 Actualizar</button>`):""}
-    ${capaAvisoFoco()}
+    ${capaAvisoFoco()}${vencAvisoFoco()}
     ${(FOCO==="ofertas"&&CAPA_KPI&&!CAPA_KPI.error&&CAPA_KPI.conStock)?`<div style="margin:0 0 10px;padding:10px 14px;border-radius:12px;background:#F3FBF9;border:1px solid #CFE6E1;font-size:13px">💵 Además hay <b>${CAPA_KPI.conStock} precios especiales</b> de la capa temporal del Motor (${CAPA_KPI.placa} con placa) que las comerciales ven en su panel. Se administran en <a href="../comercial/config-precios.html">Motor de precios</a>; acá abajo están las de Oportunidades.</div>`:""}
     ${verOf?sec("ofertas","🏷️ Ofertas, combos y descuentos", cnt(nOf,nOfT), ofBody, `<button class="btn ghost sm" onclick="rgNueva('multi','top')" title="La misma oferta para varios productos a la vez">🧺 Varios a la vez</button><button class="btn sm" onclick="rgNueva('desc','ofertas')">+ Nueva</button>`):""}
-    ${(!FOCO||FOCO==="ofertas")?sec("capa","📶 Escaleras y precios especiales", CAPA_OK===true?String([1,2,3].reduce((a,t)=>a+CAPA[t].filter(e=>!e.espejo).length,0)):"…", capaBody, `<button class="btn sm" onclick="rgNueva('esc','capa')">+ Nueva escalera</button>`):""}`;
+    ${(!FOCO||FOCO==="ofertas"||FOCO==="vencidas")?sec("capa","📶 Escaleras y precios especiales", CAPA_OK===true?String([1,2,3].reduce((a,t)=>a+CAPA[t].filter(e=>!e.espejo).length,0)):"…", capaBody, `<button class="btn sm" onclick="rgNueva('esc','capa')">+ Nueva escalera</button>`):""}`;
 
   edwinPintar();
   /* El cuadro de rentabilidad se pinta aparte (rgActualizarRent escribe en #rg-rent), así que
