@@ -297,6 +297,21 @@
   .rgform .acts2 button{border:none;border-radius:9px;padding:9px 18px;font-weight:800;font-size:13.5px;cursor:pointer;font-family:inherit}
   .rgform .acts2 .ok{background:var(--teal);color:#fff} .rgform .acts2 .ok:hover{background:var(--teal-deep)}
   .rgform .acts2 .cancel{background:#fff;border:1px solid var(--line);color:var(--gris)}
+  /* VENTANA DE EDICIÓN (1/12/2026, Diego): crear o editar cualquier oferta, combo, grupo o escalera abre
+     una ventana encima de la pantalla, en el lugar, en vez de desplegarse en la lista o mandar arriba.
+     Queda DEBAJO de #modal (z 100): los avisos que salen al guardar (piso, costo) se ven encima. */
+  .edscrim{position:fixed;inset:0;z-index:90;background:rgba(14,31,29,.5);display:flex;align-items:center;justify-content:center;padding:16px}
+  .edwin{background:#fff;border-radius:16px;width:100%;max-width:1000px;max-height:94vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.3);overflow:hidden}
+  .edwin .edh{padding:14px 18px 14px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;flex:0 0 auto}
+  .edwin .edh h3{font-size:17px;font-weight:800;margin:0;line-height:1.25}
+  .edwin .edh .sub{font-size:12.5px;color:var(--gris);font-weight:600;margin-top:2px}
+  .edwin .edx{margin-left:auto;border:1px solid var(--line);background:#fff;border-radius:9px;width:36px;height:36px;font-size:16px;cursor:pointer;color:var(--gris);flex:0 0 auto}
+  .edwin .edx:hover{background:#f4f7f7;color:var(--ink)}
+  .edwin .edb{overflow:auto;padding:18px 22px 0;flex:1 1 auto}
+  .edwin .rgform{background:none;border:none;border-radius:0;padding:0;margin:0;box-shadow:none}
+  .edwin .rgform .acts2{position:sticky;bottom:0;background:#fff;margin-top:16px;padding:14px 0 16px;z-index:2}
+  body.ed-abierto{overflow:hidden}
+  @media(max-width:640px){.edscrim{padding:0;align-items:stretch}.edwin{max-height:none;border-radius:0}}
   .btn-mini{background:#fff;border:1px solid var(--line);border-radius:8px;padding:5px 11px;font-size:12px;font-weight:700;color:var(--teal-deep);cursor:pointer;font-family:inherit}
   .btn-mini:hover{border-color:var(--teal-med)} .btn-mini.del{color:#b0322f}
   /* ===== secciones plegables + badges ===== */
@@ -1354,7 +1369,7 @@ async function capaCommit(ents, quitarInst){
     const modo=await EYGCapa.recalcular(S.lab?{lab:S.lab}:{tmpl:S.tmpl});
     deshacer.ent=S.lab?{lab:S.lab}:{tmpl:S.tmpl};
     CAPA_DESHACER=deshacer;
-    rgDraft=null; await capaCargar(); cargarCapaKPI(); if(window._asReproponer) _asReproponer();
+    rgDraft=null; edwinPintar(); await capaCargar(); cargarCapaKPI(); if(window._asReproponer) _asReproponer();
     if(modo==="listo" && S.tmpl){ await capaMostrarPublicado(S.tmpl, S.nombre); }
     else { toast("Guardado ✓ El motor lo aplica a los productos del laboratorio en la próxima corrida (unos minutos)."); render(); }
   }catch(err){
@@ -1757,7 +1772,7 @@ async function grpCommit(G, R){
     if(btn) btn.textContent="El motor está aplicando…";
     const modo=await grpRecalcular(D.tmpls, btn);
     if(G.clase==='desc'){ try{ await sincronizarEspejoInst(); }catch(e){ console.warn("espejo inst:",e); } }
-    GRP_DESHACER=D; rgDraft=null;
+    GRP_DESHACER=D; rgDraft=null; edwinPintar();
     await capaCargar(); cargarCapaKPI();
     if(modo==="listo") await grpMostrarPublicado(gid, R.map(r=>r.tmpl), D.txt);
     else { toast("Guardado ✓ Son muchos productos: el motor los aplica en la corrida completa (unos minutos)."); render(); }
@@ -1830,7 +1845,7 @@ window.grpEditar=async gid=>{
     modo:d.modo||"pct", valor:d.valor===undefined?"":d.valor, reemplaza:d.reemplaza!==false, hasta:d.hasta||"", destino:d.destino||"",
     tramos:d.tramos||"", descmax:d.descmax||"", tope:d.tope||"",
     sel:V.map(x=>({tmpl:x.tmpl, nombre:x.nombre})), orig:V})};
-  render(); window.scrollTo({top:0,behavior:'smooth'}); grpTraerInfos();
+  render(); rgAsomar(); grpTraerInfos();
 };
 window.grpPausar=async(gid,pausar)=>{
   const g=GRP[gid]; if(!g) return; const V=grpVivos(gid); cerrarModal();
@@ -2741,14 +2756,16 @@ function render(){
   const avisoOcultas = ocultasCosto.length
     ? `<div class="ocultas">🙈 Se ocultan <b>${ocultasCosto.length}</b>: ${porQue}. <button onclick="VER_OCULTAS=!VER_OCULTAS;render()">${VER_OCULTAS?"volver a ocultarlas":"verlas igual"}</button></div>`
     : "";
-  /* ---- el editor se despliega EN EL LUGAR desde donde se abrió (rgDraft._donde) ----
+  /* ---- (hasta el 1/12/2026) el editor se desplegaba EN EL LUGAR desde donde se abrió (rgDraft._donde);
+     ahora va SIEMPRE en la ventana de edición (edwinPintar). _donde queda sólo como dato. ----
      'top'      = el botón grande del encabezado
      'ofertas'  = el + Nueva de la sección de ofertas
      'opo:<id>' / 'stk:<id>' = debajo de la oportunidad que se tocó
      'of:<id>'  / 'rg:<id>'  = debajo de la oferta o descuento que se está editando
      OJO: esto tiene que quedar declarado ANTES de las listas que lo llaman. */
   let _edPuesto=false;
-  const edIn = k => { if(rgDraft && rgDraft._donde===k){ _edPuesto=true; return rgFormHTML(); } return ""; };
+  // desde el 1/12/2026 el editor va en la VENTANA (edwinPintar): no se dibuja dentro de la lista
+  const edIn = k => "";
   const costoBody = avisoOcultas + (opos.length ? `<div class="lista">${opos.map(o=>filaOpo(o,false)+edIn("opo:"+o.id)).join("")}</div>`
       : vacio("No hay oportunidades nuevas. Cuando un costo baje "+Math.round(UMBRAL*100)+"% o más, aparece acá."))
     + (arch.length?`<div class="subsec">📥 Archivadas (${cnt(arch.length,archAll.length)})</div><div class="lista">${arch.map(o=>filaOpo(o,true)+edIn("opo:"+o.id)).join("")}</div>`:"");
@@ -2770,7 +2787,7 @@ function render(){
   // editor sale arriba: nunca se pierde un borrador a medio escribir.
   // la sección de la capa se arma ANTES: si el editor está anclado ahí, no tiene que salir también arriba
   const capaBody = (!FOCO||FOCO==="ofertas") ? edIn("capa")+capaSeccion() : "";
-  const editorTop = edIn("top") || ((rgDraft && !_edPuesto) ? rgFormHTML() : "");
+  const editorTop = "";
   cont.innerHTML=`
     <div class="intro">
       <div class="grow"><b>Oportunidades y ofertas.</b> Acá se detectan oportunidades (por baja de costo o por stock/vencimiento) y se crean <b>todas</b> las ofertas, descuentos y combos. Lo que confirmes va a la tarjeta <b>“Combos y ofertas de la semana”</b> de los comerciales. Si un producto en oferta se queda <b>sin stock</b>, la oferta se apaga sola: queda gris acá (para reponer o eliminarla) y desaparece del panel de los comerciales.</div>
@@ -2797,6 +2814,7 @@ function render(){
     ${verOf?sec("ofertas","🏷️ Ofertas, combos y descuentos", cnt(nOf,nOfT), ofBody, `<button class="btn ghost sm" onclick="rgNueva('multi','top')" title="La misma oferta para varios productos a la vez">🧺 Varios a la vez</button><button class="btn sm" onclick="rgNueva('desc','ofertas')">+ Nueva</button>`):""}
     ${(!FOCO||FOCO==="ofertas")?sec("capa","📶 Escaleras y precios especiales", CAPA_OK===true?String([1,2,3].reduce((a,t)=>a+CAPA[t].filter(e=>!e.espejo).length,0)):"…", capaBody, `<button class="btn sm" onclick="rgNueva('esc','capa')">+ Nueva escalera</button>`):""}`;
 
+  edwinPintar();
   /* El cuadro de rentabilidad se pinta aparte (rgActualizarRent escribe en #rg-rent), así que
      hay que volver a pintarlo después de cada render o queda el "Calculando el costo…". */
   if(rgDraft && rgDraft.tipo==='p' && rgRentPara && rgRentPara===rgDraft.target) rgActualizarRent();
@@ -3445,11 +3463,35 @@ async function rgProximoCodigo(){
     return COMBO_PREFIJO+String(max+1).padStart(4,"0");
   }catch(e){ return COMBO_PREFIJO+"0001"; }
 }
-/* El editor ya se dibuja en el lugar desde donde se abrió, así que no hay que saltar a ningún
-   lado: sólo se lo asoma si quedó fuera de la vista, y se le pone el foco al primer campo. */
+/* ============ VENTANA DE EDICIÓN (1/12/2026, Diego) ============
+   "Cuando ponemos Editar tiene que abrirse ahí mismo una ventana con todos los datos": TODO lo que se
+   crea o edita en el módulo (oferta o descuento, combo, varios a la vez, escalera o precio especial) se
+   abre en esta ventana, con el mismo formulario de siempre. La pantalla de atrás no se mueve.
+   render() la vuelve a dibujar como al resto (el foco lo devuelve EYG.repintar) y acá se conserva
+   cuánto estaba scrolleada, para que tipear no la mande arriba. Se cierra con ✕ o Cancelar. */
+function edwinTitulo(d){
+  const ed=!!d._edit;
+  if(d.clase==='esc'){ const E=d.esc||{}, S=E.sel;
+    return [E.soloInst?"Precio especial para instituciones":ed?"Editar escalera o precio especial":"Nueva escalera o precio especial", S&&S.nombre?S.nombre:""]; }
+  if(d.clase==='multi'){ const G=d.G||{}; return [ed?"Editar el grupo":"La misma oferta para varios productos", G.nombre||""]; }
+  if(d.clase==='combo') return [ed?"Editar combo":"Nuevo combo", d.titulo||d.codigo||""];
+  return [ed?"Editar oferta o descuento":"Nueva oferta o descuento", d.targetName||""];
+}
+function edwinPintar(){
+  const w=document.getElementById("edwin"); if(!w) return;
+  if(!rgDraft){ if(w.innerHTML) w.innerHTML=""; document.body.classList.remove("ed-abierto"); return; }
+  const prev=document.getElementById("ed-body"), top=prev?prev.scrollTop:0;
+  const [t,sub]=edwinTitulo(rgDraft);
+  w.innerHTML=`<div class="edscrim"><div class="edwin" role="dialog" aria-modal="true" aria-label="${esc(t)}">
+    <div class="edh"><div><h3>${esc(t)}</h3>${sub?`<div class="sub">${esc(String(sub).slice(0,110))}</div>`:""}</div>
+      <button class="edx" onclick="rgDraft=null;render()" title="Cerrar sin guardar">✕</button></div>
+    <div class="edb" id="ed-body">${rgFormHTML()}</div></div></div>`;
+  const b=document.getElementById("ed-body"); if(b&&top) b.scrollTop=top;
+  document.body.classList.add("ed-abierto");
+}
+/* al abrir: foco en el primer campo (la ventana ya está a la vista, no hay que scrollear nada) */
 function rgAsomar(){
-  const el=document.querySelector('.rgform'); if(!el) return;
-  el.scrollIntoView({behavior:'smooth',block:'nearest'});
+  const el=document.querySelector('#edwin .rgform'); if(!el) return;
   const inp=el.querySelector('input:not([type=hidden]):not([disabled])');
   if(inp) setTimeout(()=>{ try{ inp.focus({preventScroll:true}); }catch(e){} }, 60);
 }
@@ -3813,7 +3855,7 @@ async function rgAplicar(rule, d){
   const i=SYNC_OF.findIndex(o=>o.id===rule.id);
   if(i>=0) SYNC_OF[i]=rule; else SYNC_OF.push(rule);
   const esProd=rule.tipo==='p';
-  rgDraft=null;
+  rgDraft=null; edwinPintar();   // la ventana se cierra ya; el guardado sigue y avisa con el cartel
   if(!esProd) toast("Oferta guardada · aplicando a la categoría (unos segundos)…");
   try{
     await rgSave(esProd?rule.target:null);
@@ -3916,7 +3958,7 @@ window.rgGuardarCombo=async()=>{
     const i=OFERTAS.findIndex(o=>o.id===clean.id);
     if(i>=0) OFERTAS[i]=clean; else OFERTAS.push(clean);
     await setParam("eyg.ofertas", JSON.stringify(OFERTAS.filter(o=>o.tipo).map(o=>{const c={...o};delete c._venc;delete c._cat;delete c._agotada;return c;})));
-    rgDraft=null;
+    rgDraft=null; edwinPintar();
     toast("Combo "+codigo+" guardado ✓ — se arman "+armables+" con el stock de hoy", true);
     render();
   }catch(e){
@@ -3974,7 +4016,7 @@ window.rgEliminar=async id=>{
 };
 
 EYG.requireAuth(["inventario"], perfil=>{
-  document.body.innerHTML = EYG.layout(perfil,"oportunidades",'<div id="cont"></div><div id="modal"></div>',"Oportunidades y Ofertas");
+  document.body.innerHTML = EYG.layout(perfil,"oportunidades",'<div id="cont"></div><div id="edwin"></div><div id="modal"></div>',"Oportunidades y Ofertas");
   /* Ofertas de contado (sección aparte, eyg.ofertas_contado): se lee aparte y no demora la pantalla */
   try{ EYGContado.css(); EYGContado.cargar().then(()=>{ if(!rgDraft) render(); }).catch(e=>console.warn("contado:",e)); }catch(e){ console.warn("contado:",e); }
   Promise.resolve(cargar()).then(()=>{ grpCargar().then(()=>{ if(!rgDraft) render(); }); cargarCapaKPI(); capaCargar().then(capaDesdeEnlace); setTimeout(()=>cargarAsesor(false),400); });
