@@ -696,6 +696,83 @@ function detallePub(x){
   return datos + costo + ventas;
 }
 
+/* ---------- Conexión PROPIA con Mercado Libre (para escribir) ---------- */
+/* La app de Vendra sólo LEE las publicaciones. Para escribir (SKU hoy; stock y precios
+   después) EyG tiene su propia app en el DevCenter de ML, que se conecta acá. Función
+   ml-eyg del Supabase de EyG (sólo admin o dirección). Las lecturas siguen por Vendra. */
+const FN_EYG = "https://yxotopoklgjowcudveoj.supabase.co/functions/v1/ml-eyg";
+async function fnEyg(accion, extra){
+  const s = await EYG.session();
+  const r = await fetch(FN_EYG, { method:"POST", headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+((s&&s.access_token)||"") }, body: JSON.stringify(Object.assign({accion}, extra||{})) });
+  let j; try{ j = await r.json(); }catch(e){ j = {ok:false, error:"respuesta inválida ("+r.status+")"}; }
+  if(!r.ok || !j || j.ok===false) throw new Error((j&&j.error)||("HTTP "+r.status));
+  return j;
+}
+async function leerConexion(){ try{ D.conex = await fnEyg("estado"); }catch(e){ D.conex = {error:String(e.message||e)}; } }
+function cajaConexion(){
+  const c = D.conex;
+  if(!c) return `<div class="nota">Revisando la conexión con Mercado Libre…</div>`;
+  if(c.error) return `<div class="nota aviso"><b>Conexión con Mercado Libre:</b> ${esc(c.error)}</div>`;
+  const vuelta = new URLSearchParams(location.search).get("ml_conexion");
+  const msg = new URLSearchParams(location.search).get("msg");
+  const aviso = vuelta==="ok" ? `<div class="nota"><b>Listo: Mercado Libre quedó conectado.</b></div>` : vuelta==="error" ? `<div class="nota aviso"><b>No se conectó.</b> ${esc(msg||"")}</div>` : "";
+  if(c.conexion && c.conexion.escribe_publicaciones)
+    return aviso + `<div class="nota" title="La conexión propia de EyG con Mercado Libre: con ella el Core puede corregir datos de las publicaciones. Las lecturas siguen llegando por Vendra."><b>Mercado Libre conectado para escribir</b> · cuenta ${esc(c.conexion.nickname||"")} · conectó ${esc(c.conexion.por||"")} el ${new Date(c.conexion.en).toLocaleDateString("es-AR")} <button class="btn" id="mlReconectar" style="margin-left:8px;padding:4px 10px" title="Volver a autorizar (por ejemplo, si cambiaste los permisos de la app)">Reconectar</button></div>`;
+  if(c.conexion && !c.conexion.escribe_publicaciones)
+    return aviso + `<div class="nota aviso"><b>La app está conectada pero sin permiso para editar publicaciones.</b> En el DevCenter de Mercado Libre, en la app, poné «Publicación y sincronización» en <b>Lectura y escritura</b>, guardá y tocá <button class="btn" id="mlReconectar" style="padding:4px 10px">Reconectar</button></div>`;
+  if(c.app && c.app.client_id && c.app.con_secreto)
+    return aviso + `<div class="nota"><b>Falta autorizar.</b> La app ${esc(c.app.client_id)} está cargada. Tocá Conectar y entrá con la cuenta de Mercado Libre <b>de EyG</b>. <button class="btn pri" id="mlConectar" style="margin-left:8px">Conectar Mercado Libre</button> <button class="btn" id="mlCambiarApp" style="padding:4px 10px">Cambiar app</button></div>`;
+  return aviso + formApp(c);
+}
+function formApp(c){
+  return `<div class="nota" id="mlFormApp"><b>Conectar la app propia de EyG con Mercado Libre</b> (para poder corregir los SKU y, más adelante, stock y precios).<br>
+    En la app del DevCenter, la <b>URL de redireccionamiento</b> tiene que ser exactamente: <code style="user-select:all;background:#fff;padding:2px 6px;border-radius:5px">${esc(c.redirect_uri||"")}</code><br>
+    <span style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+      <input id="mlCid" placeholder="App ID (número)" value="${esc((c.app&&c.app.client_id)||"")}" style="font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;width:200px">
+      <input id="mlSec" type="password" placeholder="Secret Key" autocomplete="off" style="font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;width:260px">
+      <button class="btn pri" id="mlGuardarApp">Guardar app</button></span>
+    <small style="display:block;margin-top:6px;color:var(--gris)">La Secret Key se guarda en el servidor y no se vuelve a mostrar.</small></div>`;
+}
+function engancharConexion(cu, repintar){
+  const g = cu.querySelector("#mlGuardarApp");
+  if(g) g.onclick = async()=>{ g.disabled=true; g.textContent="Guardando…";
+    try{ await fnEyg("guardar_app",{client_id:cu.querySelector("#mlCid").value, client_secret:cu.querySelector("#mlSec").value}); await leerConexion(); repintar(); }
+    catch(e){ g.disabled=false; g.textContent="Guardar app"; ventana("No se pudo guardar", `<p>${esc(String(e.message||e))}</p>`); } };
+  const con = cu.querySelector("#mlConectar") || cu.querySelector("#mlReconectar");
+  if(con) con.onclick = async()=>{ con.disabled=true; try{ const j = await fnEyg("conectar"); location.href = j.url; }catch(e){ con.disabled=false; ventana("No se pudo conectar", `<p>${esc(String(e.message||e))}</p>`); } };
+  const ca = cu.querySelector("#mlCambiarApp");
+  if(ca) ca.onclick = ()=>{ const box = ca.closest(".nota"); box.outerHTML = formApp(D.conex); engancharConexion(cu, repintar); };
+}
+/* Publicaciones cuyo SKU en ML no es el código de Odoo de su producto vinculado. */
+function skusACorregir(){
+  return filasVinc().filter(x=>x.c.pr && x.c.pr.default_code && x.p.estado!=="closed" && !(x.p.variaciones||[]).length && clave(x.p.sku)!==clave(x.c.pr.default_code))
+    .map(x=>({id:x.p.id, titulo:x.p.titulo, de:x.p.sku||"", a:x.c.pr.default_code, prod:x.c.pr.display_name, grupo:x.grupo}));
+}
+function abrirCorregirSku(cu){
+  const L = skusACorregir();
+  if(!L.length) return ventana("SKU", `<p>Todas las publicaciones vinculadas ya tienen en Mercado Libre el mismo código que en Odoo.</p>`);
+  ventana(`Corregir ${L.length} SKU en Mercado Libre`, `<p style="font-size:13px">Cada publicación va a quedar con el <b>código de Odoo</b> de su producto vinculado. Destildá las que no quieras cambiar.</p>
+    <div class="res" style="max-height:360px">${L.map(x=>`<div style="cursor:default"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" class="skuChk" value="${esc(x.id)}" checked style="margin-top:3px">
+      <span>${esc(x.titulo)}<br><small><span class="cod ne">${esc(x.de||"sin SKU")}</span> → <span class="cod eq">${esc(x.a)}</span> · ${esc(x.prod.replace(/^\[[^\]]*\]\s*/,""))}${x.grupo==="auto"?"":` · vínculo ${x.grupo==="conf"?"confirmado":"sugerido"}`}</small></span></label></div>`).join("")}</div>
+    <p id="skuEstado" style="font-size:13px;margin-top:10px"></p>
+    <p style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px"><button class="btn" id="skuNo">Cancelar</button><button class="btn pri" id="skuSi">Corregir en Mercado Libre</button></p>`);
+  document.getElementById("skuNo").onclick = cerrarVentana;
+  document.getElementById("skuSi").onclick = async()=>{
+    const ids = [...document.querySelectorAll(".skuChk:checked")].map(c=>c.value);
+    const b = document.getElementById("skuSi"), est = document.getElementById("skuEstado");
+    b.disabled = true; document.getElementById("skuNo").disabled = true;
+    const res = [];
+    for(const [i,id] of ids.entries()){
+      const x = L.find(y=>y.id===id); est.textContent = `Corrigiendo ${i+1} de ${ids.length}…`;
+      try{ const r = await fnEyg("sku",{item_id:id, sku:x.a}); res.push({x, ok:r.ok, msg: r.ok ? "" : "ML no reflejó el cambio"}); }
+      catch(e){ res.push({x, ok:false, msg:String(e.message||e)}); }
+    }
+    const ok = res.filter(r=>r.ok).length;
+    est.innerHTML = `<b>${ok} de ${res.length} corregidas.</b>` + res.filter(r=>!r.ok).map(r=>`<br><span class="neg">✕ ${esc(r.x.titulo.slice(0,60))}: ${esc(r.msg)}</span>`).join("");
+    b.textContent = "Listo"; b.disabled = false; b.onclick = async()=>{ cerrarVentana(); D.pubs = null; pintarVinc(cu); await cargarPublicaciones(); };
+  };
+}
+
 /* ---------- Productos ↔ Odoo: revisar y confirmar el vínculo de cada publicación ---------- */
 /* La base para administrar la cuenta: cada publicación sabe qué producto de Odoo vende y
    cuántas unidades de ese producto salen por cada venta (FACTOR). Con eso se mide el costo,
@@ -730,7 +807,8 @@ function pintarVinc(cu){
   const orden = {sin:0, auto:1, sug:2, conf:3};
   L.sort((a,b)=> (b.al.length>0)-(a.al.length>0) || orden[a.grupo]-orden[b.grupo] || (b.p.vendidas_total||0)-(a.p.vendidas_total||0));
   const listos = todas.filter(x=>(x.grupo==="sug"||x.grupo==="auto") && !x.al.length);
-  cu.innerHTML = `${avisoPubs()}
+  const nSku = (D.conex && D.conex.conexion && D.conex.conexion.escribe_publicaciones) ? skusACorregir().length : 0;
+  cu.innerHTML = `${avisoPubs()}${cajaConexion()}
     <div class="nota">Cada publicación de Mercado Libre tiene que saber <b>qué producto de Odoo vende</b> y <b>cuántas unidades de ese producto salen por cada venta</b> (el <b>factor</b>: una caja de 20 de un producto que Odoo lleva por unidad = 20). Con eso se calcula el costo, y es la base para automatizar el stock, los precios y la carga de ventas en Odoo. Lo que <b>confirmás</b> acá manda sobre el cruce automático por SKU.</div>
     <div class="kpis" style="margin-bottom:14px">${Object.keys(G).map(k=>`<div class="kpi ${ST.fVin===k?"hero":""}" data-g="${k}" title="${esc(H[k])} Tocá para ver sólo estas."><div class="lb">${G[k]}</div><div class="vl ${k==="alertas"&&cuenta(k)?"neg":""}">${cuenta(k)}</div><div class="sub">${k==="conf"?"de "+todas.length+" publicaciones":"&nbsp;"}</div></div>`).join("")}</div>
     <div class="tbar">
@@ -741,6 +819,7 @@ function pintarVinc(cu){
       </div>
       <div class="chips"><button class="chip ${ST.vVin==="comparar"?"on":""}" data-v="comparar" title="Mercado Libre y Odoo lado a lado, con nombre y código">Comparar ML ⇄ Odoo</button><button class="chip ${ST.vVin==="detalle"?"on":""}" data-v="detalle" title="Costo, precio, stock y factor editable">Detalle</button></div>
       ${listos.length?`<button class="btn pri" id="confListos" title="Confirma de una vez los vínculos sugeridos o automáticos que no tienen ninguna alerta. Antes te muestra la lista.">Confirmar ${listos.length} sin alertas</button>`:""}
+      ${nSku?`<button class="btn pri" id="corrSku" title="Cambia en Mercado Libre el SKU de las publicaciones para que sea el código de Odoo de su producto vinculado. Antes te muestra la lista.">Corregir ${nSku} SKU en ML</button>`:""}
       <button class="btn" id="csvVin" style="margin-left:auto" title="Baja la tabla completa filtrada, para abrir en Excel">Descargar Excel</button>
     </div>
     ${ST.vVin==="comparar" ? tablaComparar(L) : `<div class="card"><div class="tw"><table class="t vinc">
@@ -758,6 +837,8 @@ function pintarVinc(cu){
       <tbody>${L.length ? L.map(filaVinc).join("") : `<tr><td colspan="11" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
     </table></div></div>`}`;
   cu.querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>{ ST.vVin=b.dataset.v; pintarVinc(cu); });
+  engancharConexion(cu, ()=>pintarVinc(cu));
+  const cs = document.getElementById("corrSku"); if(cs) cs.onclick = ()=>abrirCorregirSku(cu);
   cu.querySelectorAll("tr[data-cmp]").forEach(tr=>tr.onclick=()=>abrirVincular(tr.dataset.cmp));
   const qi=document.getElementById("qVin"); qi.oninput=EYG.debounce(()=>{ ST.qVin=qi.value; pintarVinc(cu); const n=document.getElementById("qVin"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
   cu.querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{ ST.fVin = (ST.fVin===b.dataset.g && b.classList.contains("kpi")) ? "todas" : b.dataset.g; pintarVinc(cu); });
@@ -922,6 +1003,8 @@ EYG.guard(["admin","direccion"],{pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03
   document.body.innerHTML = EYG.layout(perfil,"mercadolibre", `<div id="cap"><div class="spin"></div><p class="cargando">Abriendo Mercado Libre…</p></div>`, "Mercado Libre");
   try{ D.tasas = await EYG.tasasVenta(); }catch(e){}
   try{ await leerVinculos(); }catch(e){ D.pubsErr = String(e.message||e); }
+  if(new URLSearchParams(location.search).get("ml_conexion")) ST.tab = "vinc";
+  leerConexion().then(()=>{ if(ST.tab==="vinc") pintar(); });
   cargarPublicaciones();          // en paralelo: tarda más (va a ML y a Odoo)
   cargarPeriodo();
 });
