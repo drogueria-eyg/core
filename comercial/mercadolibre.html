@@ -122,13 +122,16 @@
    Para cada publicación se busca su producto en Odoo y se usa el mismo
    costo que usa el motor: x_costo_motor (costo 3 fuentes) y, si el
    producto se vende exento, + el IVA de la compra (EYG.costoEfectivo).
-   El vínculo publicación → producto sale, en este orden, de:
-     1. lo vinculado a mano (parámetro de Odoo eyg.ml_vinculos)
-     2. el SKU de la publicación = código interno del producto
-     3. el código de barras (GTIN) de la publicación = barcode
-   El vínculo a mano lleva un FACTOR: cuántas unidades de Odoo salen por
-   cada unidad vendida en ML (una publicación "caja x 20" de un producto
-   que en Odoo se lleva por unidad = factor 20).
+   El vínculo publicación → producto (pestaña Productos ↔ Odoo, tabla
+   ml_vinculos del Supabase de EyG desde el 2/12/2026) sale, en este orden, de:
+     1. lo CONFIRMADO por una persona
+     2. lo SUGERIDO en una revisión (ya cuenta para los números)
+     3. automático: SKU de la publicación = código interno (sin distinguir
+        mayúsculas; entre productos con el mismo código gana el ACTIVO con
+        costo) o código de barras (GTIN) = barcode
+   Cada vínculo lleva un FACTOR: cuántas unidades de Odoo salen por cada
+   unidad vendida en ML (una publicación "caja x 20" de un producto que en
+   Odoo se lleva por unidad = factor 20).
 
    EL COSTO VA CON FECHA (regla de Diego, 17/11/2026): cada venta se mide con
    el costo del motor que regía CUANDO se vendió. Si el costo cambia, vale de
@@ -154,7 +157,6 @@
 const esc = EYG.esc;
 const money = n => (+n<0 ? "−" : "") + EYG.money(Math.abs(+n||0));
 const FN = "https://yxotopoklgjowcudveoj.supabase.co/functions/v1/ml-vendra";
-const VINC_KEY = "eyg.ml_vinculos";
 const r2 = n => Math.round((+n||0)*100)/100;
 const pctTxt = (a,b) => b ? (Math.round(a*1000/b)/10).toLocaleString("es-AR",{minimumFractionDigits:1,maximumFractionDigits:1})+"%" : "—";
 const hoyAR = () => new Date(Date.now()-3*3600*1000).toISOString().slice(0,10);
@@ -162,7 +164,7 @@ const sumaDias = (d,n) => { const x=new Date(d+"T12:00:00Z"); x.setUTCDate(x.get
 const fCorta = d => d ? d.slice(8,10)+"/"+d.slice(5,7) : "";
 const MESES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
 
-const ST = { tab:"resumen", per:"mes", from:null, to:null, qV:"", qP:"", fV:"todas", fP:"vendieron", ordV:{k:"fecha",d:-1}, ordP:{k:"ganancia",d:-1}, abiertaV:null, abiertaP:null };
+const ST = { fVin:"todas", eVin:"todas", qVin:"", tab:"resumen", per:"mes", from:null, to:null, qV:"", qP:"", fV:"todas", fP:"vendieron", ordV:{k:"fecha",d:-1}, ordP:{k:"ganancia",d:-1}, abiertaV:null, abiertaP:null };
 const D = { g:null, ventas:[], prod:[], pubs:null, pubsErr:null, odoo:{}, vinc:{}, tasas:{}, hist:{}, cargando:false };
 
 /* ---------------- llamadas ---------------- */
@@ -187,47 +189,131 @@ function rango(){
   return {from:ST.from||h.slice(0,8)+"01", to:ST.to||h, label:"del "+fCorta(ST.from)+" al "+fCorta(ST.to)};
 }
 
-/* ---------------- Odoo: costo del motor ---------------- */
+/* ---------------- Odoo: vínculos y costo del motor ---------------- */
+/* VÍNCULOS publicación → producto de Odoo (2/12/2026). Viven en la tabla ml_vinculos del
+   Supabase de EyG (se lee con la sesión; se escribe sólo por ml-vendra, con registro).
+   Orden de prioridad para saber qué producto es cada publicación:
+     1. vínculo CONFIRMADO por una persona
+     2. vínculo SUGERIDO (propuesto en una revisión, falta confirmarlo) — ya se usa para los números
+     3. automático: SKU de ML = código interno, o GTIN = código de barras — "sin confirmar"
+   OJO, CÓDIGOS REPETIDOS EN ODOO: hay productos con el mismo código interno (uno activo y una
+   copia archivada, o dos activos). El automático elige SIEMPRE el activo y, entre activos, el
+   que tiene costo; y la pantalla avisa que el código está repetido. Antes elegía el último que
+   devolvía Odoo: Tío Nacho tomaba la copia archivada en $0 y el Vais spray un costo archivado. */
 async function leerVinculos(){
-  try{ D.vinc = JSON.parse(await EYG.rpc("ir.config_parameter","get_param",[VINC_KEY]) || "{}") || {}; }catch(e){ D.vinc = {}; }
+  D.vinc = {};
+  const { data, error } = await EYG.supa().from("ml_vinculos").select("*");
+  if(error) throw new Error("vínculos: "+error.message);
+  for(const r of (data||[])) D.vinc[r.item_id] = { pid:+r.product_id, factor:+r.factor||1, estado:r.estado, nota:r.nota, por:r.actualizado_por, en:r.actualizado_en, producto:r.producto };
 }
-async function guardarVinculos(){ await EYG.rpc("ir.config_parameter","set_param",[VINC_KEY, JSON.stringify(D.vinc)]); }
-const CAMPOS_PROD = ["id","display_name","default_code","barcode","x_costo_motor","x_iva_compra","taxes_id","standard_price","active"];
+async function guardarVinculos(filas){
+  const j = await fn("vincular", {filas});
+  if(j.errores && j.errores.length) throw new Error(j.errores.join(" · "));
+  await leerVinculos();
+  return j;
+}
+async function borrarVinculo(itemId){ await fn("desvincular", {item_id:itemId}); await leerVinculos(); }
+
+const CAMPOS_PROD = ["id","display_name","default_code","barcode","x_costo_motor","x_iva_compra","taxes_id","standard_price","active","qty_available"];
+const clave = x => String(x||"").trim().toUpperCase();
 async function leerProductos(){
   const skus=new Set(), gtins=new Set(), ids=new Set();
-  for(const p of (D.pubs||[])){ if(p.sku) skus.add(String(p.sku).trim()); if(p.gtin) gtins.add(String(p.gtin).trim()); }
+  for(const p of (D.pubs||[])){
+    if(p.sku){ skus.add(String(p.sku).trim()); skus.add(clave(p.sku)); }
+    if(p.gtin) gtins.add(String(p.gtin).trim());
+  }
   for(const v of Object.values(D.vinc)) if(v&&v.pid) ids.add(+v.pid);
   const dom = ["|","|",["default_code","in",[...skus]],["barcode","in",[...gtins]],["id","in",[...ids]]];
   const rows = await EYG.rpc("product.product","search_read",[dom, CAMPOS_PROD],{context:{active_test:false}, limit:2000});
-  D.odoo = {byId:{}, bySku:{}, byBar:{}};
-  for(const r of (rows||[])){ D.odoo.byId[r.id]=r; if(r.default_code) D.odoo.bySku[String(r.default_code).trim()]=r; if(r.barcode) D.odoo.byBar[String(r.barcode).trim()]=r; }
+  D.odoo = {byId:{}, bySku:{}, byBar:{}, porCodigo:{}};
+  // el mejor de varios con el mismo código: activo > archivado, con costo > sin costo
+  const puntaje = r => (r.active?2:0) + ((+r.x_costo_motor||+r.standard_price)>0?1:0);
+  for(const r of (rows||[])){
+    D.odoo.byId[r.id]=r;
+    if(r.default_code){ const k=clave(r.default_code); (D.odoo.porCodigo[k] ??= []).push(r); if(!D.odoo.bySku[k] || puntaje(r)>puntaje(D.odoo.bySku[k])) D.odoo.bySku[k]=r; }
+    if(r.barcode){ const k=String(r.barcode).trim(); if(!D.odoo.byBar[k] || puntaje(r)>puntaje(D.odoo.byBar[k])) D.odoo.byBar[k]=r; }
+  }
 }
 const costoProd = pr => pr ? r2(EYG.costoEfectivo(pr.x_costo_motor || pr.standard_price || 0, pr.x_iva_compra, pr.taxes_id, D.tasas)) : 0;
-/* Cuántas unidades trae la publicación según su título ("Caja x 20", "x100", "100 Parches", "10pz").
-   Sólo SUGIERE el factor: si Odoo lleva el costo por unidad y ML vende la caja, el factor es ese número. */
+/* Cuántas unidades trae la publicación según su título ("Caja x 20", "x100", "100 Parches", "10pz"). */
 function factorTitulo(t){
   const s = String(t||"").toLowerCase();
   const m = s.match(/(?:caja|pack|bolsa|display|blister)\s*(?:x|por|de)?\s*(\d{1,4})\b/) || s.match(/\bx\s*(\d{2,4})\s*(?:u\b|un\b|unid|pz|piezas|parches|sobres|tiras)/) || s.match(/\b(\d{2,4})\s*(?:u\b|un\b|unid\w*|pz|piezas|parches|sobres|tiras)\b/);
   const n = m ? +m[1] : 0;
   return n>=2 && n<=2000 ? n : 0;
 }
-/* Para un item de ML: {pr, factor, via, unit} — unit = costo por unidad vendida en ML (0 si no hay) */
+/* Unidades que trae la publicación: "10 cajas x100" → 1000; si no, el atributo de ML
+   UNITS_PER_PACK (× PACKS_NUMBER si es > 1) y, como último recurso, el título. */
+function unidadesML(pub){
+  if(!pub) return 0;
+  const t = String(pub.titulo||"").toLowerCase();
+  const cx = t.match(/(\d{1,3})\s*cajas?\s*x\s*(\d{1,4})/);
+  if(cx) return (+cx[1])*(+cx[2]);
+  const a = pub.atributos||{};
+  const upp = parseInt(a.UNITS_PER_PACK||a.UNITS_PER_PACKAGE||"",10)||0, packs = parseInt(a.PACKS_NUMBER||"",10)||0;
+  const tit = factorTitulo(pub.titulo);
+  if(upp>1) return upp*(packs>1?packs:1);
+  return tit || upp || 0;
+}
+/* Unidades que representa 1 unidad del producto de Odoo, leídas del nombre:
+   "(Precio x caja de 100" → 100 · "(Precio x unidad" / "Precio Unitario" → 1 · si no dice, null. */
+function unidadesOdoo(pr){
+  const n = String(pr&&pr.display_name||"").toLowerCase();
+  const m = n.match(/precio x caja de\s*(\d+)/); if(m) return +m[1];
+  if(/precio x unidad|precio unitario|precio x unid/.test(n)) return 1;
+  return null;
+}
+/* Factor sugerido = unidades de la publicación / unidades de 1 producto de Odoo. */
+function factorSugerido(pub, pr){
+  const ml = unidadesML(pub), od = unidadesOdoo(pr);
+  if(ml>1 && od){ const f = ml/od; if(f>=1 && Math.abs(f-Math.round(f))<0.001) return {f:Math.round(f), por:`la publicación trae ${ml} y el producto de Odoo es de ${od}`}; }
+  if(ml>1 && od===null) return {f:ml, por:`la publicación trae ${ml} (el nombre en Odoo no dice si es por unidad o por caja)`};
+  return {f:1, por:""};
+}
+/* Parecido entre el título de ML y el nombre de Odoo (0 a 1), para detectar SKUs que apuntan a otro producto. */
+const VACIAS = new Set(["con","sin","para","por","del","los","las","una","uno","precio","unidad","unidades","caja","color","cm","ml","x"]);
+const fichas = t => new Set(String(t||"").normalize("NFD").replace(/\p{M}/gu,"").toLowerCase().replace(/\(.*$/,"").replace(/(\d)([a-z])/g,"$1 $2").split(/[^a-z0-9]+/).filter(w=>w.length>=3 && !VACIAS.has(w)));
+function parecido(a, b){
+  const A=fichas(a), B=fichas(b); if(!A.size || !B.size) return 0;
+  let n=0; for(const w of B) if(A.has(w)) n++;
+  return n/B.size;   // qué parte del nombre de Odoo aparece en el título de ML
+}
+/* Para un item de ML: producto de Odoo, factor, de dónde sale y el costo por unidad vendida en ML. */
 function costoItem(itemId, fecha){
   const pub = (D.pubs||[]).find(p=>p.id===itemId);
   const v = D.vinc[itemId];
-  let pr=null, factor=1, via="";
-  if(v && v.pid && D.odoo.byId[v.pid]){ pr=D.odoo.byId[v.pid]; factor=+v.factor||1; via="a mano"; }
-  else if(pub && pub.sku && D.odoo.bySku[String(pub.sku).trim()]){ pr=D.odoo.bySku[String(pub.sku).trim()]; via="por SKU"; }
-  else if(pub && pub.gtin && D.odoo.byBar[String(pub.gtin).trim()]){ pr=D.odoo.byBar[String(pub.gtin).trim()]; via="por código de barras"; }
+  let pr=null, factor=1, via="", fuente="";
+  if(v && v.pid && D.odoo.byId[v.pid]){ pr=D.odoo.byId[v.pid]; factor=+v.factor||1; fuente=v.estado; via = v.estado==="confirmado" ? "confirmado" : "sugerido"; }
+  else if(pub && pub.sku && D.odoo.bySku[clave(pub.sku)]){ pr=D.odoo.bySku[clave(pub.sku)]; via="por SKU, sin confirmar"; fuente="auto"; }
+  else if(pub && pub.gtin && D.odoo.byBar[String(pub.gtin).trim()]){ pr=D.odoo.byBar[String(pub.gtin).trim()]; via="por código de barras, sin confirmar"; fuente="auto"; }
   const ce = costoEnFecha(pr, fecha);
   const base = ce.base;
-  const sug = factorTitulo(pub ? pub.titulo : "");
-  // revisar = el título dice que se vende una caja de N, el vínculo es automático (factor 1) y
-  // multiplicar el costo por N todavía entra en el precio (si no, Odoo ya lo lleva por caja:
-  // guantes "caja x 100" a $4.600 en Odoo no pueden costar $460.000)
-  const revisar = !!pr && base>0 && via!=="a mano" && sug>1 && !!pub && base*sug <= (+pub.precio||0);
+  const sg = factorSugerido(pub, pr);
+  const sug = sg.f;
+  // revisar = automático (sin confirmar) y el factor sugerido no es 1
+  const revisar = !!pr && fuente==="auto" && sug>1;
   const estado = !pr ? "sin-vincular" : (base>0 ? "ok" : "sin-costo-odoo");
-  return {pr, factor, via, unit: r2(base*factor), base, sug, revisar, estado, vigDesde: ce.desde, conHist: ce.conHist};
+  return {pr, factor, via, fuente, unit: r2(base*factor), base, sug, sugPor:sg.por, revisar, estado, vigDesde: ce.desde, conHist: ce.conHist};
+}
+/* Alertas de un vínculo: lo que hay que mirar antes de confirmarlo. */
+function alertasVinculo(pub, c, factor){
+  const al = [];
+  if(!c.pr) return al;
+  const pr = c.pr, f = factor ?? c.factor;
+  const rep = (D.odoo.porCodigo[clave(pr.default_code)]||[]).filter(r=>r.id!==pr.id);
+  if(rep.length) al.push({k:"dup", t:`Código ${pr.default_code} repetido en Odoo`, h:`Hay ${rep.length+1} productos con el código ${pr.default_code}: ${[pr,...rep].map(r=>r.display_name+(r.active?"":" (archivado)")).join(" · ")}`});
+  if(!pr.active) al.push({k:"arch", t:"Producto archivado", h:"El producto de Odoo está archivado: el costo y el stock pueden no ser los de hoy"});
+  if(!(c.base>0)) al.push({k:"costo", t:"Sin costo en Odoo", h:"El producto no tiene costo en el motor: cargalo en Costos y Rentabilidad"});
+  if(pub && c.base>0){
+    const costoU = c.base*f, precio = +pub.precio||0;
+    if(precio && costoU > precio) al.push({k:"caro", t:"Costo mayor al precio", h:`${money(costoU)} de costo (× ${f}) contra ${money(precio)} de precio: ¿sobra factor o es otro producto?`});
+    else if(precio && costoU < precio*0.15) al.push({k:"barato", t:"Costo muy bajo", h:`${money(costoU)} de costo (× ${f}) contra ${money(precio)} de precio (${pctTxt(costoU,precio)}): ¿falta el factor?`});
+  }
+  // lo que una persona ya confirmó (producto y factor) no se vuelve a cuestionar
+  const conf = c.fuente==="confirmado" && factor==null;
+  if(!conf && c.sug>1 && f!==c.sug) al.push({k:"factor", t:`¿Factor ${c.sug}?`, h:`Factor sugerido ${c.sug}: ${c.sugPor}. Hoy está en ${f}.`});
+  if(!conf && pub && parecido(pub.titulo, pr.display_name) < 0.34) al.push({k:"otro", t:"¿Es el mismo producto?", h:`El título de ML y el nombre de Odoo casi no coinciden: "${pub.titulo}" / "${pr.display_name}"`});
+  return al;
 }
 
 /* Historial de costos: anota los cambios de los productos vinculados y trae su historial.
@@ -332,7 +418,7 @@ function costoPeriodo(){
 function pintar(){
   const cap = document.getElementById("cap"); if(!cap) return;
   const R = rango();
-  const tabs = [["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"]];
+  const tabs = [["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"],["vinc","Productos ↔ Odoo","Qué producto de Odoo vende cada publicación y cuántas unidades salen por venta: la base del costo y de las automatizaciones"]];
   cap.innerHTML = `
     <div class="barra">
       <select id="per" title="Qué período mirar. Los números de Mercado Libre se cuentan por fecha de la venta (hora de Argentina).">
@@ -349,6 +435,7 @@ function pintar(){
   document.getElementById("refrescar").onclick = ()=>cargarPeriodo(true);
   cap.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{ ST.tab=b.dataset.tab; pintar(); });
   const cu = document.getElementById("cuerpo");
+  if(ST.tab==="vinc"){ pintarVinc(cu); return; }   // no depende del período
   if(D.cargando){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Trayendo los números de Mercado Libre (${esc(R.label)})…</p>`; return; }
   if(D.err){ cu.innerHTML = `<div class="nota aviso"><b>No pude traer los datos de Mercado Libre.</b> ${esc(D.err)}</div>`; return; }
   if(!D.g){ cu.innerHTML = `<div class="spin"></div>`; return; }
@@ -594,40 +681,169 @@ function detallePub(x){
   return datos + costo + ventas;
 }
 
+/* ---------- Productos ↔ Odoo: revisar y confirmar el vínculo de cada publicación ---------- */
+/* La base para administrar la cuenta: cada publicación sabe qué producto de Odoo vende y
+   cuántas unidades de ese producto salen por cada venta (FACTOR). Con eso se mide el costo,
+   y después se puede automatizar el stock, los precios y la carga de ventas en Odoo. */
+function filasVinc(){
+  return (D.pubs||[]).map(p=>{
+    const c = costoItem(p.id);
+    const al = alertasVinculo(p, c);
+    const grupo = !c.pr ? "sin" : (c.fuente==="confirmado" ? "conf" : (c.fuente==="sugerido" ? "sug" : "auto"));
+    const costoU = c.base*c.factor;
+    const alcanza = c.pr && c.factor>0 ? Math.floor((+c.pr.qty_available||0)/c.factor) : null;
+    return {p, c, al, grupo, costoU, alcanza, nota:(D.vinc[p.id]||{}).nota||""};
+  });
+}
+function pintarVinc(cu){
+  if(D.pubs===null){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Leyendo las publicaciones y los productos de Odoo…</p>`; return; }
+  const todas = filasVinc();
+  const G = { conf:"Confirmados", sug:"Sugeridos", auto:"Automáticos sin confirmar", sin:"Sin vincular", alertas:"Con alertas" };
+  const H = {
+    conf:"Una persona revisó el producto de Odoo y el factor. Es lo que manda.",
+    sug:"Propuestos en una revisión (por ejemplo, el cruce del 2/12). Ya se usan para los números, pero falta que alguien los confirme.",
+    auto:"Salen solos del SKU de la publicación (= código interno de Odoo) o del código de barras. Se usan, pero nadie los revisó.",
+    sin:"No se encontró el producto en Odoo: la publicación no tiene costo. Tocá «Vincular» y buscalo.",
+    alertas:"Hay algo para mirar: código repetido en Odoo, producto archivado, sin costo, factor dudoso o un producto que no se parece a la publicación.",
+  };
+  const cuenta = k => k==="alertas" ? todas.filter(x=>x.al.length).length : todas.filter(x=>x.grupo===k).length;
+  let L = todas.slice();
+  if(ST.fVin==="alertas") L = L.filter(x=>x.al.length); else if(ST.fVin!=="todas") L = L.filter(x=>x.grupo===ST.fVin);
+  if(ST.eVin==="activas") L = L.filter(x=>x.p.estado==="active"); else if(ST.eVin==="pausadas") L = L.filter(x=>x.p.estado!=="active");
+  const q = (ST.qVin||"").trim().toLowerCase();
+  if(q) L = L.filter(x=>(x.p.titulo+" "+x.p.id+" "+(x.p.sku||"")+" "+(x.c.pr?x.c.pr.display_name:"")).toLowerCase().includes(q));
+  const orden = {sin:0, auto:1, sug:2, conf:3};
+  L.sort((a,b)=> (b.al.length>0)-(a.al.length>0) || orden[a.grupo]-orden[b.grupo] || (b.p.vendidas_total||0)-(a.p.vendidas_total||0));
+  const listos = todas.filter(x=>(x.grupo==="sug"||x.grupo==="auto") && !x.al.length);
+  cu.innerHTML = `${avisoPubs()}
+    <div class="nota">Cada publicación de Mercado Libre tiene que saber <b>qué producto de Odoo vende</b> y <b>cuántas unidades de ese producto salen por cada venta</b> (el <b>factor</b>: una caja de 20 de un producto que Odoo lleva por unidad = 20). Con eso se calcula el costo, y es la base para automatizar el stock, los precios y la carga de ventas en Odoo. Lo que <b>confirmás</b> acá manda sobre el cruce automático por SKU.</div>
+    <div class="kpis" style="margin-bottom:14px">${Object.keys(G).map(k=>`<div class="kpi ${ST.fVin===k?"hero":""}" data-g="${k}" title="${esc(H[k])} Tocá para ver sólo estas."><div class="lb">${G[k]}</div><div class="vl ${k==="alertas"&&cuenta(k)?"neg":""}">${cuenta(k)}</div><div class="sub">${k==="conf"?"de "+todas.length+" publicaciones":"&nbsp;"}</div></div>`).join("")}</div>
+    <div class="tbar">
+      <input type="search" id="qVin" placeholder="Buscar publicación, SKU o producto de Odoo…" value="${esc(ST.qVin||"")}">
+      <div class="chips">
+        <button class="chip ${ST.fVin==="todas"?"on":""}" data-g="todas" title="Todas las publicaciones">Todas (${todas.length})</button>
+        ${[["todas","ML: todas"],["activas","ML: activas"],["pausadas","ML: pausadas"]].map(([k,t])=>`<button class="chip ${ST.eVin===k?"on":""}" data-e="${k}" title="Filtra por el estado de la publicación hoy en Mercado Libre">${t}</button>`).join("")}
+      </div>
+      ${listos.length?`<button class="btn pri" id="confListos" title="Confirma de una vez los vínculos sugeridos o automáticos que no tienen ninguna alerta. Antes te muestra la lista.">Confirmar ${listos.length} sin alertas</button>`:""}
+      <button class="btn" id="csvVin" style="margin-left:auto" title="Baja la tabla completa filtrada, para abrir en Excel">Descargar Excel</button>
+    </div>
+    <div class="card"><div class="tw"><table class="t">
+      <thead><tr><th></th>
+        <th title="La publicación en Mercado Libre: título, número, SKU y estado">Publicación</th>
+        <th class="n" title="Unidades que trae la publicación según ML (atributo de unidades por pack) o su título">Trae</th>
+        <th title="El producto de Odoo que se vende en esta publicación, con su código interno">Producto de Odoo</th>
+        <th class="n" title="Unidades del producto de Odoo que salen por cada unidad vendida en ML. Cambialo y tocá Confirmar.">Factor</th>
+        <th class="n" title="Costo del motor por unidad vendida en ML = costo del producto de Odoo × factor">Costo</th>
+        <th class="n" title="Precio publicado hoy en ML">Precio ML</th>
+        <th class="n" title="Qué parte del precio es costo del producto. Los cargos de ML (comisión, envío) van aparte: por encima de ~70% no queda margen.">Costo / precio</th>
+        <th class="n" title="Stock publicado en ML · cuántas unidades de la publicación alcanza a cubrir el stock de Odoo (stock ÷ factor)">Stock ML · Odoo</th>
+        <th title="Confirmado, sugerido, automático o sin vincular, y lo que hay que mirar">Estado</th>
+        <th></th></tr></thead>
+      <tbody>${L.length ? L.map(filaVinc).join("") : `<tr><td colspan="11" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
+    </table></div></div>`;
+  const qi=document.getElementById("qVin"); qi.oninput=EYG.debounce(()=>{ ST.qVin=qi.value; pintarVinc(cu); const n=document.getElementById("qVin"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
+  cu.querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{ ST.fVin = (ST.fVin===b.dataset.g && b.classList.contains("kpi")) ? "todas" : b.dataset.g; pintarVinc(cu); });
+  cu.querySelectorAll("[data-e]").forEach(b=>b.onclick=()=>{ ST.eVin=b.dataset.e; pintarVinc(cu); });
+  cu.querySelectorAll("[data-vinc]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); abrirVincular(b.dataset.vinc); });
+  cu.querySelectorAll("[data-conf]").forEach(b=>b.onclick=async e=>{
+    e.stopPropagation();
+    const id=b.dataset.conf, x=todas.find(y=>y.p.id===id); if(!x||!x.c.pr) return;
+    const inp=document.getElementById("f-"+id), f=+(inp&&inp.value)||x.c.factor;
+    if(!(f>0)){ inp&&inp.focus(); return; }
+    b.disabled=true; b.textContent="…";
+    try{ await guardarVinculos([{item_id:id, product_id:x.c.pr.id, factor:f, estado:"confirmado", titulo_ml:x.p.titulo, sku_ml:x.p.sku||null}]); await leerHistorial().catch(()=>{}); pintarVinc(cu); }
+    catch(err){ b.disabled=false; b.textContent="Confirmar"; ventana("No se pudo confirmar", `<p>${esc(String(err.message||err))}</p>`); }
+  });
+  cu.querySelectorAll("input[data-fac]").forEach(inp=>inp.oninput=()=>{
+    const id=inp.dataset.fac, x=todas.find(y=>y.p.id===id); if(!x) return;
+    const f=+inp.value; const cel=document.getElementById("cu-"+id); if(cel && f>0) cel.textContent = money(x.c.base*f);
+    const b=cu.querySelector(`[data-conf="${id}"]`); if(b){ b.style.display=""; b.classList.add("pri"); b.textContent = x.grupo==="conf" ? "Guardar factor" : "Confirmar"; }
+  });
+  const cl=document.getElementById("confListos");
+  if(cl) cl.onclick=()=>{
+    ventana(`Confirmar ${listos.length} vínculos`, `<p style="font-size:13px">Estas publicaciones quedan confirmadas con el producto y el factor que tienen hoy. Ninguna tiene alertas.</p>
+      <div class="res" style="max-height:340px">${listos.map(x=>`<div style="cursor:default">${esc(x.p.titulo)}<br><small>→ ${esc(x.c.pr.display_name)} · factor ${x.c.factor} · ${esc(x.c.via)}</small></div>`).join("")}</div>
+      <p style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" id="cNo">Cancelar</button><button class="btn pri" id="cSi">Confirmar ${listos.length}</button></p>`);
+    document.getElementById("cNo").onclick=cerrarVentana;
+    document.getElementById("cSi").onclick=async()=>{
+      const b=document.getElementById("cSi"); b.disabled=true; b.textContent="Guardando…";
+      try{ await guardarVinculos(listos.map(x=>({item_id:x.p.id, product_id:x.c.pr.id, factor:x.c.factor, estado:"confirmado", titulo_ml:x.p.titulo, sku_ml:x.p.sku||null}))); await leerHistorial().catch(()=>{}); cerrarVentana(); pintarVinc(cu); }
+      catch(err){ b.disabled=false; b.textContent="Reintentar"; ventana("No se pudo confirmar", `<p>${esc(String(err.message||err))}</p>`); }
+    };
+  };
+  document.getElementById("csvVin").onclick=()=>bajarCsv("vinculos-ml-odoo",["Publicación","ID ML","Estado ML","SKU ML","Trae (unid.)","Producto Odoo","Código Odoo","Activo en Odoo","Factor","Vínculo","Costo motor u. Odoo","Costo por venta ML","Precio ML","Costo/precio %","Stock ML","Stock Odoo","Alcanza para","Alertas","Nota"],
+    L.map(x=>[x.p.titulo,x.p.id,x.p.estado,x.p.sku||"",unidadesML(x.p)||"",x.c.pr?x.c.pr.display_name:"",x.c.pr?x.c.pr.default_code||"":"",x.c.pr?(x.c.pr.active?"sí":"no"):"",x.c.factor,{conf:"confirmado",sug:"sugerido",auto:"automático",sin:"sin vincular"}[x.grupo],x.c.base,r2(x.costoU),x.p.precio,x.p.precio?r2(x.costoU*100/x.p.precio):"",x.p.stock,x.c.pr?x.c.pr.qty_available:"",x.alcanza??"",x.al.map(a=>a.t).join(" · "),x.nota]));
+}
+function filaVinc(x){
+  const p=x.p, c=x.c, id=p.id;
+  const est = {conf:["ok","confirmado"], sug:["warn","sugerido"], auto:["neu","automático"], sin:["bad","sin vincular"]}[x.grupo];
+  const tipEst = {conf:"Revisado y confirmado", sug:"Propuesto en una revisión, falta confirmar", auto:"Sale solo del "+(c.via||"SKU")+": nadie lo revisó", sin:"No se encontró el producto en Odoo"}[x.grupo];
+  const trae = unidadesML(p);
+  const pct = p.precio && c.base>0 ? x.costoU/p.precio : null;
+  return `<tr>
+    <td>${p.foto?`<img class="foto" src="${esc(p.foto)}" alt="" loading="lazy">`:""}</td>
+    <td class="tit"><a href="${esc(p.link)}" target="_blank" rel="noopener" title="Abrir la publicación en Mercado Libre">${esc(p.titulo)}</a> ${estadoPill(p)}<small>${esc(id)} · SKU ML ${p.sku?esc(p.sku):"<b>vacío</b>"}${p.gtin?" · GTIN "+esc(p.gtin):""}</small>${x.nota?`<small title="Nota del vínculo">📝 ${esc(x.nota)}</small>`:""}</td>
+    <td class="n" title="${esc((p.atributos&&p.atributos.UNITS_PER_PACK)?"Unidades por pack en ML: "+p.atributos.UNITS_PER_PACK:"Según el título")}">${trae||"—"}</td>
+    <td class="tit">${c.pr?`<b>${esc(c.pr.default_code||"s/código")}</b> ${esc(c.pr.display_name.replace(/^\[[^\]]*\]\s*/,""))}${c.pr.active?"":` <span class="pill bad">archivado</span>`}`:`<span class="pill bad">sin producto</span>`}</td>
+    <td class="n">${c.pr?`<input type="number" min="0.001" step="any" value="${c.factor}" id="f-${esc(id)}" data-fac="${esc(id)}" style="width:66px;font:inherit;padding:5px 6px;border:1px solid var(--line);border-radius:7px;text-align:right" title="Unidades de Odoo por cada unidad vendida en ML${c.sug>1?` (sugerido: ${c.sug} — ${esc(c.sugPor)})`:""}">`:"—"}</td>
+    <td class="n" id="cu-${esc(id)}">${c.pr?(c.base>0?money(x.costoU):`<a class="pill warn" href="${linkMotor(c.pr)}" target="_blank" rel="noopener" title="Sin costo en el motor: cargalo en Costos y Rentabilidad">cargar ›</a>`):"—"}</td>
+    <td class="n">${money(p.precio)}</td>
+    <td class="n ${pct!=null&&pct>0.7?"neg":""}">${pct==null?"—":pctTxt(x.costoU,p.precio)}</td>
+    <td class="n" title="ML publica ${p.stock} · Odoo tiene ${c.pr?c.pr.qty_available:"—"} unidades${x.alcanza!=null?" = alcanza para "+x.alcanza+" ventas":""}">${p.stock} · ${x.alcanza??"—"}</td>
+    <td><span class="pill ${est[0]}" title="${esc(tipEst)}">${est[1]}</span>${x.al.map(a=>` <span class="pill ${a.k==="otro"||a.k==="caro"||a.k==="costo"?"bad":"warn"}" title="${esc(a.h)}">${esc(a.t)}</span>`).join("")}</td>
+    <td style="white-space:nowrap">${c.pr && x.grupo!=="conf" ? `<button class="btn" data-conf="${esc(id)}" title="Confirma este producto con el factor de la columna">Confirmar</button> `:""}${c.pr && x.grupo==="conf" ? `<button class="btn" data-conf="${esc(id)}" title="Guarda el factor si lo cambiaste" style="display:none"></button>`:""}<button class="btn" data-vinc="${esc(id)}" title="Elegir otro producto de Odoo">${c.pr?"Cambiar":"Vincular"}</button></td>
+  </tr>`;
+}
+
 /* ---------- vincular publicación → producto de Odoo ---------- */
 function abrirVincular(itemId){
   const x = (D.pubs||[]).find(p=>p.id===itemId) || {id:itemId, titulo:itemId};
   const v = D.vinc[itemId]||{}; const cAct = costoItem(itemId);
-  const fIni = +v.factor || (cAct.revisar ? cAct.sug : 1);
+  const fIni = v.pid ? (+v.factor||1) : (cAct.sug || 1);
   ventana("Vincular con Odoo", `
-    <p style="font-size:13px;margin:0 0 10px"><b>${esc(x.titulo)}</b><br><small style="color:var(--gris2)">${esc(itemId)}${x.sku?" · SKU "+esc(x.sku):""}${x.gtin?" · GTIN "+esc(x.gtin):""}</small></p>
+    <p style="font-size:13px;margin:0 0 10px"><b>${esc(x.titulo)}</b><br><small style="color:var(--gris2)">${esc(itemId)}${x.sku?" · SKU "+esc(x.sku):" · sin SKU"}${x.gtin?" · GTIN "+esc(x.gtin):""} · trae ${unidadesML(x)||"?"} · ${money(x.precio)}</small></p>
     <input type="search" id="vq" placeholder="Buscar producto en Odoo (nombre, código o código de barras)…" style="width:100%;font:inherit;padding:9px 11px;border:1px solid var(--line);border-radius:9px">
+    <label style="font-size:12px;color:var(--gris);display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="varch"> incluir productos archivados</label>
     <div class="res" id="vres"><div style="cursor:default;color:var(--gris2)">Escribí al menos 3 letras.</div></div>
     <p style="font-size:13px;margin:14px 0 6px" title="Si la publicación vende una caja de 20 y en Odoo el producto se lleva por unidad, el factor es 20">Unidades de Odoo por cada unidad vendida en ML: <input type="number" id="vf" min="0.001" step="any" value="${fIni}" style="width:90px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px"></p>
-    <p id="vsel" style="font-size:13px;color:var(--gris)">${cAct.pr?"Vinculado hoy a: <b>"+esc(cAct.pr.display_name)+"</b> ("+esc(cAct.via)+") · costo motor "+money(cAct.base)+" por unidad de Odoo"+(cAct.sug>1?"<br>El título dice <b>"+cAct.sug+"</b> por publicación: si Odoo lleva el costo por unidad, el factor es "+cAct.sug+".":""):"Elegí un producto de la lista."}</p>
-    <p style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">${v.pid?`<button class="btn" id="vdel" title="Borra el vínculo a mano; vuelve a buscar por SKU o código de barras">Quitar vínculo</button>`:""}<button class="btn pri" id="vok" disabled>Guardar</button></p>`);
+    <p id="vsel" style="font-size:13px;color:var(--gris)">${cAct.pr?"Hoy: <b>"+esc(cAct.pr.display_name)+"</b> ("+esc(cAct.via)+") · costo motor "+money(cAct.base)+" por unidad de Odoo"+(cAct.sug>1?"<br>Factor sugerido <b>"+cAct.sug+"</b>: "+esc(cAct.sugPor)+".":""):"Elegí un producto de la lista."}</p>
+    <p style="font-size:13px;margin:10px 0 0">Nota (opcional): <input type="text" id="vnota" value="${esc(v.nota||"")}" placeholder="Por ejemplo: el SKU de ML está mal" style="width:100%;font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;margin-top:4px"></p>
+    <p style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">${v.pid?`<button class="btn" id="vdel" title="Borra el vínculo guardado; vuelve a buscar solo por SKU o código de barras">Quitar vínculo</button>`:""}<button class="btn pri" id="vok" ${cAct.pr?"":"disabled"}>Guardar confirmado</button></p>`);
   let elegido = cAct.pr || null;
-  const ok = document.getElementById("vok"); if(elegido) ok.disabled=false;
+  const ok = document.getElementById("vok");
   const buscar = EYG.debounce(async()=>{
     const q = document.getElementById("vq").value.trim(); const box=document.getElementById("vres");
     if(q.length<3){ box.innerHTML=`<div style="cursor:default;color:var(--gris2)">Escribí al menos 3 letras.</div>`; return; }
     box.innerHTML=`<div style="cursor:default">Buscando…</div>`;
     try{
-      const rows = await EYG.rpc("product.product","search_read",[["|","|",["name","ilike",q],["default_code","ilike",q],["barcode","ilike",q]], CAMPOS_PROD],{limit:30});
-      box.innerHTML = (rows||[]).length ? rows.map(r=>`<div data-pid="${r.id}">${esc(r.display_name)}<br><small>${esc(r.default_code||"")} ${r.barcode?"· "+esc(r.barcode):""} · costo motor ${money(costoProd(r))}</small></div>`).join("") : `<div style="cursor:default">Nada con "${esc(q)}".</div>`;
-      box.querySelectorAll("[data-pid]").forEach(d=>d.onclick=()=>{ elegido = rows.find(r=>r.id===+d.dataset.pid); D.odoo.byId[elegido.id]=elegido; document.getElementById("vsel").innerHTML="Elegido: <b>"+esc(elegido.display_name)+"</b> · costo motor "+money(costoProd(elegido)); ok.disabled=false; });
+      const ctx = document.getElementById("varch").checked ? {active_test:false} : {};
+      const rows = await EYG.rpc("product.product","search_read",[["|","|",["name","ilike",q],["default_code","ilike",q],["barcode","ilike",q]], CAMPOS_PROD],{limit:40, context:ctx});
+      rows.sort((a,b)=>(b.active-a.active) || (parecido(x.titulo,b.display_name)-parecido(x.titulo,a.display_name)));
+      box.innerHTML = (rows||[]).length ? rows.map(r=>`<div data-pid="${r.id}">${esc(r.display_name)}${r.active?"":` <span class="pill bad">archivado</span>`}<br><small>${esc(r.default_code||"s/código")} ${r.barcode?"· "+esc(r.barcode):""} · costo motor ${money(costoProd(r))} · stock ${r.qty_available}</small></div>`).join("") : `<div style="cursor:default">Nada con "${esc(q)}".</div>`;
+      box.querySelectorAll("[data-pid]").forEach(d=>d.onclick=()=>{
+        elegido = rows.find(r=>r.id===+d.dataset.pid); D.odoo.byId[elegido.id]=elegido;
+        const sg = factorSugerido(x, elegido); if(!v.pid) document.getElementById("vf").value = sg.f;
+        document.getElementById("vsel").innerHTML="Elegido: <b>"+esc(elegido.display_name)+"</b> · costo motor "+money(costoProd(elegido))+(sg.f>1?"<br>Factor sugerido <b>"+sg.f+"</b>: "+esc(sg.por)+".":"");
+        ok.disabled=false;
+      });
     }catch(e){ box.innerHTML=`<div style="cursor:default" class="neg">No pude buscar: ${esc(String(e.message||e))}</div>`; }
   },300);
   document.getElementById("vq").oninput = buscar;
+  document.getElementById("varch").onchange = buscar;
+  // arranca buscando por el SKU o por las primeras palabras del título
+  document.getElementById("vq").value = x.sku || String(x.titulo||"").split(/\s+/).slice(0,2).join(" ");
+  buscar();
   ok.onclick = async()=>{
     const f = +document.getElementById("vf").value;
     if(!elegido || !(f>0)) return;
     ok.disabled=true; ok.textContent="Guardando…";
-    try{ await leerVinculos(); D.vinc[itemId]={pid:elegido.id, factor:f, por:"core", en:new Date().toISOString().slice(0,10)}; await guardarVinculos(); await leerHistorial().catch(()=>{}); cerrarVentana(); pintar(); }
-    catch(e){ ok.disabled=false; ok.textContent="Guardar"; alert("No se pudo guardar: "+(e.message||e)); }
+    try{
+      await guardarVinculos([{item_id:itemId, product_id:elegido.id, factor:f, estado:"confirmado", nota:document.getElementById("vnota").value.trim()||null, titulo_ml:x.titulo||null, sku_ml:x.sku||null}]);
+      await leerHistorial().catch(()=>{}); cerrarVentana(); pintar();
+    }catch(e){ ok.disabled=false; ok.textContent="Guardar confirmado"; const s=document.getElementById("vsel"); if(s) s.innerHTML=`<span class="neg">No se pudo guardar: ${esc(String(e.message||e))}</span>`; }
   };
   const del = document.getElementById("vdel");
-  if(del) del.onclick = async()=>{ try{ await leerVinculos(); delete D.vinc[itemId]; await guardarVinculos(); cerrarVentana(); pintar(); }catch(e){ alert("No se pudo: "+(e.message||e)); } };
+  if(del) del.onclick = async()=>{ try{ await borrarVinculo(itemId); cerrarVentana(); pintar(); }catch(e){ const s=document.getElementById("vsel"); if(s) s.innerHTML=`<span class="neg">No se pudo: ${esc(String(e.message||e))}</span>`; } };
 }
 
 /* ---------- utilidades ---------- */
@@ -652,7 +868,7 @@ function bajarCsv(nombre, cab, filas){
 EYG.guard(["admin","direccion"],{pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122","53ab45c75c97fc80109dddf425c8343ca47287b95bcad8ee868cad8fd3d171bd"]}).then(async perfil=>{
   document.body.innerHTML = EYG.layout(perfil,"mercadolibre", `<div id="cap"><div class="spin"></div><p class="cargando">Abriendo Mercado Libre…</p></div>`, "Mercado Libre");
   try{ D.tasas = await EYG.tasasVenta(); }catch(e){}
-  await leerVinculos();
+  try{ await leerVinculos(); }catch(e){ D.pubsErr = String(e.message||e); }
   cargarPublicaciones();          // en paralelo: tarda más (va a ML y a Odoo)
   cargarPeriodo();
 });
