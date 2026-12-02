@@ -79,6 +79,17 @@
   @media(max-width:640px){.edscrim{padding:0;align-items:stretch}.edwin{max-height:none;border-radius:0}}
   svg .ejeT{font-size:10px;fill:#8A9A97;font-weight:600}
   svg .val{font-size:9.5px;fill:#5F716E;font-weight:700}
+
+  /* anillo de margen: mismo patrón que Panel comercial y Mercado Libre.
+     El núcleo es un :before en color papel, no un hueco: así el anillo sigue
+     siendo un solo fondo y el número queda centrado sin posicionarlo a mano. */
+  .ringM{width:176px;height:176px;border-radius:50%;flex:none;position:relative;display:grid;place-items:center}
+  .ringM:before{content:"";position:absolute;inset:23px;background:var(--surface);border-radius:50%}
+  .ringM .in{position:relative;text-align:center;line-height:1}
+  .ringM .in b{font-size:33px;font-weight:800;letter-spacing:-.5px;color:var(--teal-deep);font-variant-numeric:tabular-nums}
+  .ringM .in b.neg{color:var(--rojo)}
+  .ringM .in span{display:block;font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:1px;
+    color:var(--gris2);margin-top:7px;max-width:104px}
 </style>
 </head>
 <body>
@@ -114,6 +125,11 @@ function moneyK(n){ const s=n<0?"−":""; n=Math.abs(n||0);
 const esc=s=>(s==null?"":String(s)).replace(/[&<>"]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[m]));
 const r2=v=>Math.round(v*100)/100;
 const pc=(a,b)=>b?(a/b*100):0;
+/* Decimales con coma y el mismo «−» que money(): la pantalla no puede mezclar
+   «4.2%» con «4,2%». Los porcentajes que van a CSS (ancho de barras, tramos
+   del anillo) siguen con toFixed, porque ahí el punto es obligatorio. */
+const dec=(v,d=1)=>(v<0?"−":"")+Math.abs(+v||0).toLocaleString("es-AR",{minimumFractionDigits:d,maximumFractionDigits:d});
+const pcT=(a,b,d=1)=>dec(pc(a,b),d)+"%";
 
 async function rpc(model,method,args,kwargs={}){
   if(EYG.rpcExacto) return EYG.rpcExacto(model,method,args,kwargs);
@@ -275,19 +291,24 @@ function gCascada(pasos){
   });
   return s+`</svg>`;
 }
-function gDona(partes){
-  const R=74,r=46,cx=92,cy=92; let a0=-Math.PI/2;
-  const tot=partes.reduce((s,p)=>s+p.v,0)||1;
-  let s=`<svg viewBox="0 0 184 184" width="184" height="184" role="img" aria-label="Composición de cada peso facturado">`;
-  partes.forEach(p=>{
-    const ang=p.v/tot*Math.PI*2, a1=a0+ang, grande=ang>Math.PI?1:0;
-    const X=(rad,a)=>cx+rad*Math.cos(a), Y=(rad,a)=>cy+rad*Math.sin(a);
-    s+=`<path d="M ${X(R,a0)} ${Y(R,a0)} A ${R} ${R} 0 ${grande} 1 ${X(R,a1)} ${Y(R,a1)}
-      L ${X(r,a1)} ${Y(r,a1)} A ${r} ${r} 0 ${grande} 0 ${X(r,a0)} ${Y(r,a0)} Z"
-      fill="${p.col}"><title>${esc(p.et)}: ${pc(p.v,tot).toFixed(1)}%</title></path>`;
-    a0=a1;
+/* Anillo de composición con el margen en el centro.
+   🔑 Es el mismo patrón que Panel comercial y Mercado Libre: un conic-gradient
+   con un tramo por concepto. v2.js sólo aplana degradados de UNA capa lineal,
+   así que el cónico se recolorea pero el arco sobrevive al cambio de visual.
+   🔑 `base` es la suma de los tramos, no las ventas: cuando el ejercicio da
+   pérdida se aplicó más plata de la que entró y los tramos deben cerrar en
+   100% del total aplicado, no del facturado. */
+function anilloMargen(partes, base, pctCentro, leyenda){
+  let acc=0;
+  const tramos=partes.filter(p=>p.v>0).map(p=>{
+    const a=acc; acc+=p.v/base*100;
+    return `${p.col} ${a.toFixed(2)}% ${Math.min(acc,100).toFixed(2)}%`;
   });
-  return s+`</svg>`;
+  if(acc<99.9) tramos.push(`var(--line) ${acc.toFixed(2)}% 100%`);
+  const t=dec(pctCentro)+"%";
+  return `<div class="ringM" style="background:conic-gradient(${tramos.join(",")})"
+    role="img" aria-label="${esc(leyenda)}: ${t}"><div class="in">
+    <b class="${pctCentro<0?"neg":""}">${t}</b><span>${esc(leyenda)}</span></div></div>`;
 }
 
 /* ------------------------------------------------- ventana de desglose ----- */
@@ -309,7 +330,7 @@ const tablaCtas=(lista,tot)=>`<table><thead><tr><th>Cuenta</th><th>Concepto</th>
   <th class="num">Ejercicio</th><th class="num">Mensual</th><th class="num">% s/total</th></tr></thead><tbody>`+
   lista.map(g=>`<tr><td class="chico">${esc(g.code)}</td><td>${esc(g.nom)}</td>
     <td class="num">${money(g.v)}</td><td class="num chico">${money(r2(g.v/NMES))}</td>
-    <td class="num chico">${pc(g.v,tot).toFixed(1)}%</td></tr>`).join("")+
+    <td class="num chico">${pcT(g.v,tot)}</td></tr>`).join("")+
   `</tbody><tfoot><tr><td colspan="2">Total · ${lista.length} cuentas</td>
     <td class="num">${money(tot)}</td><td class="num">${money(r2(tot/NMES))}</td><td></td></tr></tfoot></table>`;
 
@@ -321,11 +342,11 @@ const DETALLES={
       d.porMes.map(m=>{const mb=r2(m.venta-m.cmv);
         return `<tr><td>${esc(m.nom)}</td><td class="num">${money(m.venta)}</td>
         <td class="num">${money(m.cmv)}</td><td class="num">${money(mb)}</td>
-        <td class="num chico">${pc(mb,m.venta).toFixed(1)}%</td></tr>`}).join("")+
+        <td class="num chico">${pcT(mb,m.venta)}</td></tr>`}).join("")+
       `</tbody><tfoot><tr><td>Ejercicio</td>
         <td class="num">${money(d.venta)}</td><td class="num">${money(d.cmv)}</td>
         <td class="num">${money(r2(d.venta-d.cmv))}</td>
-        <td class="num">${pc(d.venta-d.cmv,d.venta).toFixed(1)}%</td></tr></tfoot></table>
+        <td class="num">${pcT(d.venta-d.cmv,d.venta)}</td></tr></tfoot></table>
       <div class="nota" style="margin-top:14px">El costo de ventas surge de las capas de valuación
       de las salidas a cliente, netas de devoluciones. No corresponde a la cuenta «Compra de
       mercadería», que registra las compras del período y no lo efectivamente vendido.</div>`}),
@@ -339,8 +360,8 @@ const DETALLES={
     const tot=r2(L.reduce((s,g)=>s+g.v,0));
     return {t:"Costo de financiación",sub:"Intereses, descuento de documentos e impuesto al cheque",
       html:tablaCtas(L,tot)+`<div class="nota" style="margin-top:14px">Equivale al
-      ${pc(tot,d.venta).toFixed(1)}% de las ventas del ejercicio y al
-      ${pc(tot,d.venta-d.cmv).toFixed(0)}% del resultado bruto.</div>`};},
+      ${pcT(tot,d.venta)} de las ventas del ejercicio y al
+      ${pcT(tot,d.venta-d.cmv,0)} del resultado bruto.</div>`};},
   pasivo:d=>({t:"Composición del pasivo",sub:"Al "+FISCAL.fecha+" para la deuda impositiva; el resto, en vivo",
     html:`<table><thead><tr><th>Concepto</th><th class="num">Importe</th><th>Origen</th></tr></thead><tbody>
       <tr><td>Deuda impositiva y previsional<div class="chico">ARCA y Municipalidad de Rosario</div></td>
@@ -368,7 +389,7 @@ const DETALLES={
         <td class="chico"><a class="ir" href="tesoreria.html">Tesorería →</a></td></tr>
       </tbody><tfoot><tr><td>Total</td><td class="num">${money(r2(d.deudaClien+d.cheques))}</td><td></td></tr></tfoot></table>
       <div class="nota" style="margin-top:14px">Equivale a
-      ${(r2(d.deudaClien+d.cheques)/(d.venta/NMES)).toFixed(1)} meses de facturación. Mientras no se
+      ${dec(r2(d.deudaClien+d.cheques)/(d.venta/NMES))} meses de facturación. Mientras no se
       cobra, esa cartera se financia, y ese costo se refleja en el apartado de financiación.</div>`}),
   gastos:d=>{const L=d.gastos.filter(g=>g.tipo!=="X").sort((a,b)=>b.v-a.v);
     return {t:"Estructura de costos completa",sub:"Todas las cuentas de resultado del ejercicio, excepto compras de mercadería",
@@ -395,10 +416,10 @@ function render(d){
       <div class="tx">Sobre ventas netas de <b>${moneyK(V)}</b>, el umbral de equilibrio se ubica en
         <b>${moneyK(pe)}</b>. ${pos
           ? `La facturación supera ese umbral en <b>${moneyK(r2(V-pe))}</b>, equivalente a un margen
-             de seguridad del <b>${seg.toFixed(1)}%</b>.`
+             de seguridad del <b>${dec(seg)}%</b>.`
           : `La facturación se ubica <b>${moneyK(r2(pe-V))}</b> por debajo, es decir un
-             <b>${Math.abs(seg).toFixed(1)}%</b> de ventas adicionales para alcanzarlo.`}
-        El margen de contribución es del <b>${(mcPct*100).toFixed(1)}%</b> y la estructura demanda
+             <b>${dec(Math.abs(seg))}%</b> de ventas adicionales para alcanzarlo.`}
+        El margen de contribución es del <b>${dec(mcPct*100)}%</b> y la estructura demanda
         <b>${moneyK(r2(FIJ/NMES))}</b> mensuales.</div>
     </div>`;
 
@@ -422,33 +443,42 @@ function render(d){
       {tipo:"t",et:"Resultado operativo",v:res,fin:1},
     ])}</div>
     <div class="kpis" style="margin-top:12px">
-      <div class="kpi"><div class="l">Resultado bruto</div><div class="n num">${pc(mb,V).toFixed(1)}%</div>
+      <div class="kpi"><div class="l">Resultado bruto</div><div class="n num">${pcT(mb,V)}</div>
         <div class="s">${money(mb)}</div></div>
-      <div class="kpi"><div class="l">Costos variables</div><div class="n num">${pc(VAR,V).toFixed(1)}%</div>
+      <div class="kpi"><div class="l">Costos variables</div><div class="n num">${pcT(VAR,V)}</div>
         <div class="s"><a class="ir" href="javascript:verDetalle('variables')">ver las cuentas →</a></div></div>
-      <div class="kpi"><div class="l">Margen de contribución</div><div class="n num">${(mcPct*100).toFixed(1)}%</div>
+      <div class="kpi"><div class="l">Margen de contribución</div><div class="n num">${dec(mcPct*100)}%</div>
         <div class="s">${money(mc)}</div></div>
-      <div class="kpi"><div class="l">Estructura</div><div class="n num">${pc(FIJ,V).toFixed(1)}%</div>
+      <div class="kpi"><div class="l">Estructura</div><div class="n num">${pcT(FIJ,V)}</div>
         <div class="s"><a class="ir" href="javascript:verDetalle('estructura')">ver las cuentas →</a></div></div>
     </div>`;
 
-  /* equilibrio + dona */
+  /* equilibrio + anillo de margen */
   const partes=[{et:"Costo de ventas",v:CMV,col:"#8A9A97"},
                 {et:"Costos variables",v:VAR,col:"#EDB36A"},
                 {et:"Estructura",v:FIJ,col:"#0AA89F"}];
-  if(res>0) partes.push({et:"Resultado",v:res,col:"#2E7D5B"});
+  if(res>0) partes.push({et:"Resultado operativo",v:res,col:"#2E7D5B"});
+  const baseAn=partes.reduce((s,p)=>s+Math.max(p.v,0),0)||1;
   h+=`<h2 class="sec">Umbral de equilibrio</h2>
-    <div class="caja" style="display:flex;gap:26px;align-items:center;flex-wrap:wrap">
-      <div>${gDona(partes)}</div>
-      <div style="flex:1;min-width:280px">
-        <div class="nota" style="margin:0 0 10px">Destino de cada $100 facturados</div>
+    <div class="caja" style="display:flex;gap:28px;align-items:center;flex-wrap:wrap">
+      <div style="text-align:center">
+        ${anilloMargen(partes,baseAn,pc(res,V),"margen operativo")}
+        <div class="chico" style="margin-top:9px;max-width:176px;line-height:1.4">${res>=0
+          ? "El arco verde es el resultado que queda después de la estructura"
+          : "Sin arco de resultado: los costos superan lo facturado"}</div>
+      </div>
+      <div style="flex:1;min-width:300px">
+        <div class="nota" style="margin:0 0 10px">Destino de cada $100 facturados. El anillo muestra
+          la misma composición sobre el total aplicado y, en el centro, el margen operativo.</div>
         <table style="box-shadow:none"><tbody>`+
         partes.map(p=>`<tr><td><span style="display:inline-block;width:11px;height:11px;border-radius:3px;
           background:${p.col};margin-right:7px"></span>${esc(p.et)}</td>
-          <td class="num">$${pc(p.v,V).toFixed(1)}</td></tr>`).join("")+
+          <td class="num chico">${moneyK(p.v)}</td>
+          <td class="num">$${dec(pc(p.v,V))}</td></tr>`).join("")+
         (res<0?`<tr><td><span style="display:inline-block;width:11px;height:11px;border-radius:3px;
-          background:#B0413E;margin-right:7px"></span>Déficit</td>
-          <td class="num" style="color:var(--rojo)">−$${Math.abs(pc(res,V)).toFixed(1)}</td></tr>`:"")+
+          background:#B0413E;margin-right:7px"></span>Déficit, financiado fuera de las ventas</td>
+          <td class="num chico" style="color:var(--rojo)">${moneyK(res)}</td>
+          <td class="num" style="color:var(--rojo)">−$${dec(Math.abs(pc(res,V)))}</td></tr>`:"")+
         `</tbody></table></div></div>
     <div class="kpis" style="margin-top:12px">
       <div class="kpi"><div class="l">Umbral mensual</div><div class="n num">${moneyK(r2(pe/NMES))}</div>
@@ -456,9 +486,9 @@ function render(d){
       <div class="kpi"><div class="l">Facturación mensual</div><div class="n num">${moneyK(r2(V/NMES))}</div>
         <div class="s">promedio del ejercicio</div></div>
       <div class="kpi"><div class="l">Margen de seguridad</div>
-        <div class="n num" style="color:${seg>10?'var(--verde)':seg>0?'var(--ambar)':'var(--rojo)'}">${seg.toFixed(1)}%</div>
+        <div class="n num" style="color:${seg>10?'var(--verde)':seg>0?'var(--ambar)':'var(--rojo)'}">${dec(seg)}%</div>
         <div class="s">caída de ventas tolerable</div></div>
-      <div class="kpi"><div class="l">Apalancamiento operativo</div><div class="n num">${apal?apal.toFixed(0)+"×":"—"}</div>
+      <div class="kpi"><div class="l">Apalancamiento operativo</div><div class="n num">${apal?dec(apal,0)+"×":"—"}</div>
         <div class="s">variación del resultado ante 1% de ventas</div></div>
     </div>`;
 
@@ -470,9 +500,9 @@ function render(d){
     <div class="kpis">
       <div class="kpi"><div class="l">Ejercicio</div>
         <div class="n num" style="color:var(--rojo)">${moneyK(fin)}</div>
-        <div class="s">${pc(fin,V).toFixed(1)}% de las ventas</div></div>
+        <div class="s">${pcT(fin,V)} de las ventas</div></div>
       <div class="kpi"><div class="l">Sobre resultado bruto</div>
-        <div class="n num" style="color:var(--rojo)">${pc(fin,mb).toFixed(0)}%</div>
+        <div class="n num" style="color:var(--rojo)">${pcT(fin,mb,0)}</div>
         <div class="s">proporción absorbida</div></div>
       <div class="kpi"><div class="l">Mensual</div><div class="n num">${moneyK(r2(fin/NMES))}</div>
         <div class="s">frente a un resultado de ${moneyK(r2(res/NMES))}</div></div>
@@ -490,7 +520,7 @@ function render(d){
       <div class="kpi"><div class="l">Créditos a cobrar</div><div class="n num">${moneyK(cart)}</div>
         <div class="s"><a class="ir" href="javascript:verDetalle('creditos')">composición →</a></div></div>
       <div class="kpi"><div class="l">Cobertura</div>
-        <div class="n num">${(cart/(V/NMES)).toFixed(1)}</div>
+        <div class="n num">${dec(cart/(V/NMES))}</div>
         <div class="s">meses de facturación inmovilizados</div></div>
     </div>`;
 
@@ -508,22 +538,22 @@ function render(d){
           <i style="display:block;height:100%;width:${pc(g.v,maxG).toFixed(1)}%;
             background:${g.tipo==="V"?"#EDB36A":"#0AA89F"};border-radius:4px"></i></div></div>
       <div class="num" style="text-align:right;font-weight:700">${money(g.v)}</div>
-      <div class="num chico" style="text-align:right">${pc(g.v,totG).toFixed(1)}%</div></div>`;
+      <div class="num chico" style="text-align:right">${pcT(g.v,totG)}</div></div>`;
   });
   h+=`</div>`;
 
   /* observaciones */
   h+=`<h2 class="sec">Observaciones</h2>`;
   if(!pos) h+=`<div class="obs grave">El ejercicio arroja un resultado operativo negativo de
-    <b>${money(Math.abs(res))}</b>. Con el margen de contribución actual (${(mcPct*100).toFixed(1)}%),
+    <b>${money(Math.abs(res))}</b>. Con el margen de contribución actual (${dec(mcPct*100)}%),
     alcanzar el equilibrio requiere una facturación mensual de <b>${moneyK(r2(pe/NMES))}</b> frente a
     los <b>${moneyK(r2(V/NMES))}</b> registrados.</div>`;
-  if(seg<10&&seg>0) h+=`<div class="obs">El margen de seguridad es de <b>${seg.toFixed(1)}%</b>.
+  if(seg<10&&seg>0) h+=`<div class="obs">El margen de seguridad es de <b>${dec(seg)}%</b>.
     Una contracción de ventas de esa magnitud llevaría el resultado a terreno negativo.</div>`;
   if(fin>mb*0.3) h+=`<div class="obs grave">El costo de financiación absorbe el
-    <b>${pc(fin,mb).toFixed(0)}%</b> del resultado bruto. Se vincula con
+    <b>${pcT(fin,mb,0)}</b> del resultado bruto. Se vincula con
     <b>${moneyK(cart)}</b> inmovilizados en créditos a cobrar, equivalentes a
-    ${(cart/(V/NMES)).toFixed(1)} meses de facturación.</div>`;
+    ${dec(cart/(V/NMES))} meses de facturación.</div>`;
   if(FISCAL.cuotaMes>Math.abs(res/NMES)) h+=`<div class="obs grave">Las cuotas de planes de pago
     comprometen <b>${money(FISCAL.cuotaMes)}</b> mensuales, por encima del resultado operativo del
     período. <a class="ir" href="impuestos.html">Ver el detalle de los planes →</a></div>`;
