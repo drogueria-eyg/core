@@ -591,7 +591,16 @@ window.EYG = (function(){
      tanto en el menú lateral como en el inicio. Sirve para que un área grande
      (Administración tiene 11 herramientas) se lea por lo que uno está haciendo
      y no como una lista larga. Un área sin grupos se dibuja como siempre. */
+  /* Reorganización 3.0 (2/12/2026, a pedido de Diego: «está toda la info muy
+     repartida y es difícil de comprender»). Antes los grupos eran por TEMA
+     —Clientes, Bancos y cheques, Gastos y préstamos— y eso mezclaba mirar con
+     hacer: el tablero de Cobranzas quedaba al lado del formulario de Altas.
+     Ahora se agrupa por LO QUE UNO VIENE A HACER. */
   const GRUPOS = {
+    panorama:  {nom:"Cómo va la droguería"},   /* para entender el negocio */
+    dia:       {nom:"El día a día"},           /* la operación de todos los días */
+    cargar:    {nom:"Cargar y gestionar"},     /* las herramientas que escriben */
+    /* grupos viejos: quedan por si algún módulo todavía los referencia */
     clientes:  {nom:"Clientes"},
     tesoreria: {nom:"Bancos y cheques"},
     egresos:   {nom:"Gastos y préstamos"},
@@ -701,49 +710,55 @@ window.EYG = (function(){
        Confirmar / Facturar que escriben en Odoo. Oculto al equipo hasta probarlo con
        ella: para liberarlo, borrar la línea `pruebas` de acá y el {pruebas:…} del
        EYG.guard() de finanzas/facturacion.html. */
-    {key:"facturacion", dept:"finanzas", grupo:"clientes", cat:"Clientes", ico:"🧾", titulo:"Facturación", desc:"La cola de pedidos por facturar, con lo que te avisó cada comercial a la vista. Confirmá y facturá sin entrar a Odoo, y mirá cómo viene el día y el mes.", roles:["finanzas"], ready:true,
+    {key:"facturacion", dept:"finanzas", grupo:"dia", cat:"El día a día", ico:"🧾", titulo:"Facturación", desc:"La cola de pedidos por facturar, con lo que te avisó cada comercial a la vista. Confirmá y facturá sin entrar a Odoo, y mirá cómo viene el día y el mes.", roles:["finanzas"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/facturacion.html"},
-    {key:"cobranzas", dept:"finanzas", grupo:"clientes", cat:"Clientes", ico:"💳", titulo:"Cobranzas", desc:"Deuda por cliente con antigüedad (+30/+60/+90/+120) para reclamar y detectar incobrables.", roles:["finanzas","cobranzas"], ready:true, path:()=>"finanzas/cobranzas.html"},
+    {key:"cobranzas", dept:"finanzas", grupo:"dia", cat:"El día a día", ico:"💳", titulo:"Cobranzas", desc:"Deuda por cliente con antigüedad (+30/+60/+90/+120) para reclamar y detectar incobrables.", roles:["finanzas","cobranzas"], ready:true, path:()=>"finanzas/cobranzas.html"},
     /* EN PRUEBAS: legajos de clientes (documentación de alta). Lo gestiona Administración
        (Vanesa/Bárbara). Oculto al equipo hasta liberarlo: se le da acceso puntual por persona
        (modulos_extra) desde "Usuarios y accesos", o se borra la línea `pruebas` de acá y el
        {pruebas:…} del EYG.guard() de finanzas/legajos.html para abrirlo a los roles. */
-    {key:"legajos", dept:"finanzas", grupo:"clientes", cat:"Clientes", ico:"📁", titulo:"Legajos de clientes", desc:"Documentación de alta de cada cliente: habilitación sanitaria y constancia de CUIT, con vencimientos y estado a simple vista. Los archivos quedan pegados al contacto.", roles:["finanzas","cobranzas","admin","direccion"], ready:true,
+    {key:"legajos", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"📁", titulo:"Legajos de clientes", desc:"Documentación de alta de cada cliente: habilitación sanitaria y constancia de CUIT, con vencimientos y estado a simple vista. Los archivos quedan pegados al contacto.", roles:["finanzas","cobranzas","admin","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/legajos.html"},
     /* Altas de clientes: las solicitudes del formulario drogueriaeyg.odoo.com/alta.
        Ninguna se aprueba sola. Aprueban Germán y Bárbara (concesión por persona,
        modulos_extra) y los admin; quién puede aprobar lo decide la función portal-alta. */
-    {key:"altas", dept:"finanzas", grupo:"clientes", cat:"Clientes", ico:"🪪", titulo:"Altas de clientes", desc:"Clientes que pidieron acceso al portal desde el formulario /alta: la habilitación leída, el CUIT en ARCA y lo que hay en Odoo, para aprobar o rechazar. Nada se crea en Odoo hasta aprobar.", roles:["admin"], ready:true,
+    {key:"altas", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"🪪", titulo:"Altas de clientes", desc:"Clientes que pidieron acceso al portal desde el formulario /alta: la habilitación leída, el CUIT en ARCA y lo que hay en Odoo, para aprobar o rechazar. Nada se crea en Odoo hasta aprobar.", roles:["admin"], ready:true,
       path:()=>"finanzas/altas.html"},
     /* EN PRUEBAS: consulta crediticia por CUIT (Central de Deudores del BCRA, fuente pública/gratis).
        La página le pega directo al BCRA (no usa Supabase). Gateada al super-admin hasta revisarla.
        Para liberarla: borrar la línea `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/situacion-crediticia.html. */
-    {key:"credito", dept:"finanzas", grupo:"clientes", cat:"Clientes", ico:"🔎", titulo:"Situación crediticia", desc:"Consultá por CUIT la deuda en bancos, cheques rechazados y el historial de 2 años, directo del BCRA. Para decidir beneficios de pago sin pagar Veraz/Nosis.", roles:["finanzas","direccion","comercial","lider"], ready:true,
+    {key:"credito", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"🔎", titulo:"Situación crediticia", desc:"Consultá por CUIT la deuda en bancos, cheques rechazados y el historial de 2 años, directo del BCRA. Para decidir beneficios de pago sin pagar Veraz/Nosis.", roles:["finanzas","direccion","comercial","lider"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/situacion-crediticia.html"},
     /* EN PRUEBAS: módulo de Egresos (espejo de Cobranzas). Oculto para todo el equipo
        hasta terminarlo — sólo la huella del dueño. Para liberarlo: borrar la línea
        `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/egresos.html. */
-    {key:"egresos", dept:"finanzas", grupo:"egresos", cat:"Gastos y préstamos", ico:"💸", titulo:"Egresos", desc:"Todo lo que sale: compras de mercadería, gastos operativos, financieros, impuestos y pagos a proveedores. El panorama del egreso, por naturaleza y por proveedor.", roles:["finanzas","direccion"], ready:true,
+    /* EN PRUEBAS: el diagnóstico. Primero del grupo porque es la puerta de entrada:
+       junta en una pantalla el resultado, el punto de equilibrio, qué se debe y qué
+       está por entrar. SOLO LECTURA. */
+    {key:"diagnostico", dept:"finanzas", grupo:"panorama", cat:"Cómo va la droguería", ico:"🩺", titulo:"Diagnóstico de la droguería", desc:"La foto completa en una pantalla: cuánto se vende y con qué margen, cuánto hay que vender para no perder plata, en qué se va, cuánto se debe y cuánta plata está por entrar.", roles:["finanzas","direccion"], ready:true,
+      pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
+      path:()=>"finanzas/diagnostico.html"},
+    {key:"egresos", dept:"finanzas", grupo:"panorama", cat:"Cómo va la droguería", ico:"💸", titulo:"Egresos", desc:"Todo lo que sale: compras de mercadería, gastos operativos, financieros, impuestos y pagos a proveedores. El panorama del egreso, por naturaleza y por proveedor.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/egresos.html"},
     /* EN PRUEBAS: herramienta para cargar préstamos bancarios (comprobantes OC-X) en Odoo.
        Gateada al super-admin hasta terminarla. */
-    {key:"creditos-banc", dept:"finanzas", grupo:"egresos", cat:"Gastos y préstamos", ico:"🏦", titulo:"Cargar crédito bancario", desc:"Cargá los préstamos que pedís a los bancos: pegás el PDF del banco y el neto acreditado, y genera el comprobante OC-X en Odoo con capital, interés, sellados, IVA y todas las cuotas.", roles:["finanzas","direccion"], ready:true,
+    {key:"creditos-banc", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"🏦", titulo:"Cargar crédito bancario", desc:"Cargá los préstamos que pedís a los bancos: pegás el PDF del banco y el neto acreditado, y genera el comprobante OC-X en Odoo con capital, interés, sellados, IVA y todas las cuotas.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/creditos-bancarios.html"},
     /* EN PRUEBAS: Impuestos y planes de pago. SOLO LECTURA: no escribe nada en Odoo.
        Cruza el informe de la contadora (constantes del archivo, con su fecha a la vista)
        contra lo que está registrado en los libros, que lee de Odoo en vivo.
        Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del requireAuth(). */
-    {key:"impuestos", dept:"finanzas", grupo:"egresos", cat:"Gastos y préstamos", ico:"🧮", titulo:"Impuestos y planes de pago", desc:"La deuda con ARCA y la Municipalidad: los planes vigentes con sus cuotas, los próximos vencimientos, lo que no entra en ningún plan y los planes caducados. Al lado de cada cosa, si está registrada en los libros o no.", roles:["finanzas","direccion"], ready:true,
+    {key:"impuestos", dept:"finanzas", grupo:"panorama", cat:"Cómo va la droguería", ico:"🧮", titulo:"Impuestos y planes de pago", desc:"La deuda con ARCA y la Municipalidad: los planes vigentes con sus cuotas, los próximos vencimientos, lo que no entra en ningún plan y los planes caducados. Al lado de cada cosa, si está registrada en los libros o no.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/impuestos.html"},
     /* EN PRUEBAS: Tesorería (el día a día de Federico). SOLO LECTURA: no escribe nada en Odoo.
        Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/tesoreria.html. */
-    {key:"tesoreria", dept:"finanzas", grupo:"tesoreria", cat:"Bancos y cheques", ico:"💰", titulo:"Tesorería", desc:"Dónde está la plata hoy: saldo de cada banco y caja, cheques de terceros en cartera con sus vencimientos, y qué falta cruzar con el resumen del banco.", roles:["finanzas","direccion"], ready:true,
+    {key:"tesoreria", dept:"finanzas", grupo:"dia", cat:"El día a día", ico:"💰", titulo:"Tesorería", desc:"Dónde está la plata hoy: saldo de cada banco y caja, cheques de terceros en cartera con sus vencimientos, y qué falta cruzar con el resumen del banco.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/tesoreria.html"},
     /* EN PRUEBAS: Conciliación bancaria. ESCRIBE en Odoo (carga el extracto, imputa impuestos,
@@ -751,7 +766,7 @@ window.EYG = (function(){
        día contando repeticiones, porque hay movimientos legítimamente idénticos (seis comisiones
        de $600 el mismo día son seis e-cheq distintos, no un duplicado).
        Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/conciliacion.html. */
-    {key:"conciliacion", dept:"finanzas", grupo:"tesoreria", cat:"Bancos y cheques", ico:"🏦", titulo:"Conciliación bancaria", desc:"Subís el resumen del banco y se carga solo: valida que el saldo cierre, detecta lo que ya estaba, imputa impuestos, crea los pagos de comisiones y empareja los cobros con su cliente. Lo que queda en duda te lo muestra para que decidas.", roles:["finanzas","direccion"], ready:true,
+    {key:"conciliacion", dept:"finanzas", grupo:"dia", cat:"El día a día", ico:"🏦", titulo:"Conciliación bancaria", desc:"Subís el resumen del banco y se carga solo: valida que el saldo cierre, detecta lo que ya estaba, imputa impuestos, crea los pagos de comisiones y empareja los cobros con su cliente. Lo que queda en duda te lo muestra para que decidas.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/conciliacion.html"},
     /* EN PRUEBAS: emision de cheques propios para pagar a proveedores. Es el circuito
@@ -762,13 +777,13 @@ window.EYG = (function(){
        mes) y valida la tanda antes de escribir: numero sin repetir contra Odoo y contra
        las otras filas, fecha de cobro razonable, y suma exacta.
        Para liberarlo: borrar la linea pruebas de aca y el {pruebas:...} del guard. */
-    {key:"pagoscheque", dept:"finanzas", grupo:"tesoreria", cat:"Bancos y cheques", ico:"💳", titulo:"Pagos con cheque", desc:"Elegís el proveedor, ves su deuda con lo vencido marcado, tildás qué comprobantes cancela el pago y calcula la retención de Ganancias sola. Cargás la tanda de cheques emitidos y los crea en Odoo, imputados a esas facturas.", roles:["finanzas","direccion"], ready:true,
+    {key:"pagoscheque", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"💳", titulo:"Pagos con cheque", desc:"Elegís el proveedor, ves su deuda con lo vencido marcado, tildás qué comprobantes cancela el pago y calcula la retención de Ganancias sola. Cargás la tanda de cheques emitidos y los crea en Odoo, imputados a esas facturas.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/pagos-cheque.html"},
     /* EN PRUEBAS: carga de cheques de terceros (lo urgente de Federico). Crea el recibo RE-X
        en el diario "Cheques de terceros" igual que Odoo, y lo imputa a las facturas del cliente.
        Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/cheques.html. */
-    {key:"cheques", dept:"finanzas", grupo:"tesoreria", cat:"Bancos y cheques", ico:"🧾", titulo:"Cargar cheques", desc:"Cargá los cheques de terceros que trae un cliente, todos juntos, y se imputan solos a sus facturas pendientes. Guarda el CUIT del emisor y el banco, que hoy casi nunca quedan registrados.", roles:["finanzas","direccion"], ready:true,
+    {key:"cheques", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"🧾", titulo:"Cargar cheques", desc:"Cargá los cheques de terceros que trae un cliente, todos juntos, y se imputan solos a sus facturas pendientes. Guarda el CUIT del emisor y el banco, que hoy casi nunca quedan registrados.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/cheques.html"},
     {key:"stock",     dept:"compras", cat:"Compras", ico:"📦", titulo:"Stock, Compras y Reposición", desc:"Qué conviene comprar y cuándo, pedido por proveedor (borrador en Odoo), productos ganadores, sobrestock y vencimientos. Con tarjeta de salud del abastecimiento.", roles:["finanzas","inventario"], ready:true, path:()=>"inventario/stock.html"},
