@@ -157,8 +157,11 @@
 
    EL COSTO ES EL DEL MOTOR DE PRECIOS (decisión de Diego, 17/11/2026)
    Para cada publicación se busca su producto en Odoo y se usa el mismo
-   costo que usa el motor: x_costo_motor (costo 3 fuentes) y, si el
-   producto se vende exento, + el IVA de la compra (EYG.costoEfectivo).
+   costo de compra del motor: x_costo_motor (costo 3 fuentes) + SIEMPRE el
+   IVA de esa compra (x_iva_compra). La cuenta de ML es de un autónomo NO
+   inscripto que vende sin factura: el IVA que se paga no se recupera, es
+   costo (Diego, 2/12/2026). No se usa EYG.costoEfectivo: esa regla (sumar el
+   IVA sólo si se vende exento) es la de la droguería, que sí lo recupera.
    El vínculo publicación → producto (pestaña Productos ↔ Odoo, tabla
    ml_vinculos del Supabase de EyG desde el 2/12/2026) sale, en este orden, de:
      1. lo CONFIRMADO por una persona
@@ -271,7 +274,9 @@ async function leerProductos(){
     if(r.barcode){ const k=String(r.barcode).trim(); if(!D.odoo.byBar[k] || puntaje(r)>puntaje(D.odoo.byBar[k])) D.odoo.byBar[k]=r; }
   }
 }
-const costoProd = pr => pr ? r2(EYG.costoEfectivo(pr.x_costo_motor || pr.standard_price || 0, pr.x_iva_compra, pr.taxes_id, D.tasas)) : 0;
+/* Costo final para la cuenta de ML (no inscripta): costo del motor + el IVA que trajo la compra. */
+const costoML = (motor, iva) => r2((+motor || 0) * (1 + (+iva > 0 ? +iva : 0)));
+const costoProd = pr => pr ? costoML(pr.x_costo_motor || pr.standard_price || 0, pr.x_iva_compra) : 0;
 /* Cuántas unidades trae la publicación según su título ("Caja x 20", "x100", "100 Parches", "10pz"). */
 function factorTitulo(t){
   const s = String(t||"").toLowerCase();
@@ -367,16 +372,15 @@ async function leerHistorial(){
 }
 /* Costo por unidad de Odoo que regía en esa fecha. Sin fecha = el de hoy.
    Lo que va con fecha es el COSTO DE COMPRA (x_costo_motor y el IVA que trajo la compra): una suba o
-   baja de costo nunca se aplica hacia atrás. Si se suma o no el IVA de compra depende de cómo se vende
-   el producto HOY (exento → se suma; gravado → no): cambiar el impuesto de venta es corregir la ficha,
-   no un cambio de costo (2/12/2026: el Ensure pasó de exento a 21% el 19/11 y daba pérdida falsa). */
+   baja de costo nunca se aplica hacia atrás. El IVA de compra se suma SIEMPRE (cuenta no inscripta):
+   el impuesto de venta de la ficha no cambia el costo. */
 function costoEnFecha(pr, fecha){
   const h = pr && D.hist[pr.id];
   if(h && h.length){
     const t = fecha ? new Date(fecha).getTime() : Date.now();
     let x = h[0];
     for(const r of h){ if(r.desde<=t) x=r; else break; }
-    const base = x.motor>0 ? r2(EYG.costoEfectivo(x.motor, x.iva, pr.taxes_id, D.tasas)) : x.base;
+    const base = x.motor>0 ? costoML(x.motor, x.iva) : x.base;
     return {base, desde:x.desde, conHist:true};
   }
   return {base:costoProd(pr), desde:null, conHist:false};
@@ -514,7 +518,7 @@ function pintarResumen(cu, R){
         ${kp("cargos","Cargos de ML",-cargos,pctTxt(cargos,ventas)+" de lo vendido","Comisión, costo fijo por unidad, cuotas, envíos y demás cargos que factura Mercado Libre (sin la publicidad). Tocá para el detalle.")}
         ${kp("publi","Publicidad",-publi,pctTxt(publi,ventas)+" de lo vendido","Product Ads + Display que factura ML, más los cupones que ponemos nosotros. Tocá para el detalle.")}
         ${kp("imp","Impuestos",-imp,`retenciones al cobrar${(+g.percepciones)?` · percep. ${money(g.percepciones)} aparte`:""}`,"Las retenciones que Mercado Pago descuenta al cobrar cada venta. Las PERCEPCIONES que ML factura aparte se muestran pero NO se restan (criterio de Vendra: son pagos a cuenta de impuestos). La cuenta no está inscripta en IVA: no hay IVA a pagar ni crédito. Tocá para el detalle.")}
-        ${kp("costo","Costo (motor)",-costo,sinCostoTxt,"Cada unidad vendida × el costo del motor de precios QUE REGÍA EL DÍA DE LA VENTA (costo 3 fuentes, + IVA de compra si se vende exento). Si el costo cambia, vale desde ese momento: no se recalcula lo vendido antes. Tocá para verlo por publicación.")}
+        ${kp("costo","Costo (motor)",-costo,sinCostoTxt,"Cada unidad vendida × el costo del motor de precios QUE REGÍA EL DÍA DE LA VENTA (costo 3 fuentes + el IVA que se pagó en la compra: la cuenta no está inscripta y no lo recupera). Si el costo cambia, vale desde ese momento: no se recalcula lo vendido antes. Tocá para verlo por publicación.")}
         ${kp("ticket","Ticket promedio",(+g.ventas? ventas/(+g.ventas) : 0),`${money(+g.unidades? ventas/(+g.unidades) : 0)} por unidad vendida`,"Lo vendido dividido la cantidad de ventas del período (y por unidad). Tocá para ver cada venta.")}
       </div>
     </div>
