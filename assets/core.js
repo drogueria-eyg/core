@@ -734,6 +734,13 @@ window.EYG = (function(){
     {key:"creditos-banc", dept:"finanzas", grupo:"egresos", cat:"Gastos y préstamos", ico:"🏦", titulo:"Cargar crédito bancario", desc:"Cargá los préstamos que pedís a los bancos: pegás el PDF del banco y el neto acreditado, y genera el comprobante OC-X en Odoo con capital, interés, sellados, IVA y todas las cuotas.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/creditos-bancarios.html"},
+    /* EN PRUEBAS: Impuestos y planes de pago. SOLO LECTURA: no escribe nada en Odoo.
+       Cruza el informe de la contadora (constantes del archivo, con su fecha a la vista)
+       contra lo que está registrado en los libros, que lee de Odoo en vivo.
+       Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del requireAuth(). */
+    {key:"impuestos", dept:"finanzas", grupo:"egresos", cat:"Gastos y préstamos", ico:"🧮", titulo:"Impuestos y planes de pago", desc:"La deuda con ARCA y la Municipalidad: los planes vigentes con sus cuotas, los próximos vencimientos, lo que no entra en ningún plan y los planes caducados. Al lado de cada cosa, si está registrada en los libros o no.", roles:["finanzas","direccion"], ready:true,
+      pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
+      path:()=>"finanzas/impuestos.html"},
     /* EN PRUEBAS: Tesorería (el día a día de Federico). SOLO LECTURA: no escribe nada en Odoo.
        Para liberarlo: borrar la línea `pruebas` de acá y el {pruebas:…} del EYG.guard() de finanzas/tesoreria.html. */
     {key:"tesoreria", dept:"finanzas", grupo:"tesoreria", cat:"Bancos y cheques", ico:"💰", titulo:"Tesorería", desc:"Dónde está la plata hoy: saldo de cada banco y caja, cheques de terceros en cartera con sus vencimientos, y qué falta cruzar con el resumen del banco.", roles:["finanzas","direccion"], ready:true,
