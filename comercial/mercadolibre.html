@@ -89,7 +89,7 @@
   .tw{overflow-x:auto}
   table.t{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
   table.t th{font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;color:var(--gris2);font-weight:800;text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:0;background:var(--surface)}
-  table.t th.n,table.t td.n{text-align:right}
+  table.t th.n,table.t td.n{text-align:right;white-space:nowrap}
   table.t th.ord:hover{color:var(--teal-deep)}
   table.t td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
   table.t tr.fila{cursor:pointer}
@@ -362,17 +362,22 @@ async function leerHistorial(){
   if(!ids.size) return;
   const j = await fn("costos",{product_ids:[...ids]});
   D.hist = {};
-  for(const r of (j.historial||[])) (D.hist[r.product_id] ??= []).push({desde:new Date(r.desde).getTime(), base:+r.costo_base, fuente:r.fuente});
+  for(const r of (j.historial||[])) (D.hist[r.product_id] ??= []).push({desde:new Date(r.desde).getTime(), base:+r.costo_base, motor:+r.costo_motor||0, iva:+r.iva_compra||0, fuente:r.fuente});
   for(const k in D.hist) D.hist[k].sort((a,b)=>a.desde-b.desde);
 }
-/* Costo por unidad de Odoo que regía en esa fecha. Sin fecha = el de hoy. */
+/* Costo por unidad de Odoo que regía en esa fecha. Sin fecha = el de hoy.
+   Lo que va con fecha es el COSTO DE COMPRA (x_costo_motor y el IVA que trajo la compra): una suba o
+   baja de costo nunca se aplica hacia atrás. Si se suma o no el IVA de compra depende de cómo se vende
+   el producto HOY (exento → se suma; gravado → no): cambiar el impuesto de venta es corregir la ficha,
+   no un cambio de costo (2/12/2026: el Ensure pasó de exento a 21% el 19/11 y daba pérdida falsa). */
 function costoEnFecha(pr, fecha){
   const h = pr && D.hist[pr.id];
   if(h && h.length){
     const t = fecha ? new Date(fecha).getTime() : Date.now();
     let x = h[0];
     for(const r of h){ if(r.desde<=t) x=r; else break; }
-    return {base:x.base, desde:x.desde, conHist:true};
+    const base = x.motor>0 ? r2(EYG.costoEfectivo(x.motor, x.iva, pr.taxes_id, D.tasas)) : x.base;
+    return {base, desde:x.desde, conHist:true};
   }
   return {base:costoProd(pr), desde:null, conHist:false};
 }
