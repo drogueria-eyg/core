@@ -245,6 +245,12 @@ async function leerVinculos(){
   const { data, error } = await EYG.supa().from("ml_vinculos").select("*");
   if(error) throw new Error("vínculos: "+error.message);
   for(const r of (data||[])) D.vinc[r.item_id] = { pid:+r.product_id, factor:+r.factor||1, estado:r.estado, nota:r.nota, por:r.actualizado_por, en:r.actualizado_en, producto:r.producto };
+  /* Costo REAL de ventas puntuales (tabla ml_costo_venta, 2/12/2026): cuando la mercadería no salió
+     de una compra de Odoo — p. ej. el Ensure del 3-4/11, comprado por fuera a $91.000 para cumplir —
+     esas unidades van a ese costo y el resto de la venta sigue con el costo del historial. */
+  D.cv = {};
+  const cv = await EYG.supa().from("ml_costo_venta").select("pack_key,item_id,unidades,costo_unit,nota");
+  if(!cv.error) for(const r of (cv.data||[])) D.cv[r.pack_key+"|"+r.item_id] = { u:+r.unidades||0, costo:+r.costo_unit||0, nota:r.nota||"" };
 }
 async function guardarVinculos(filas){
   const j = await fn("vincular", {filas});
@@ -409,12 +415,23 @@ async function cargarPublicaciones(){
 }
 
 /* ---------------- cálculos ---------------- */
+/* Costo de las unidades de una publicación en una venta: las que tienen costo real cargado
+   (ml_costo_venta) van a ese costo; el resto, al costo del historial en la fecha de la venta. */
+function costoVenta(v, it){
+  const c = costoItem(it.id, v.fecha||v.day);
+  const q = +it.q||0;
+  const x = (D.cv||{})[(v.pack_key||"")+"|"+it.id];
+  const uR = x ? Math.min(q, x.u) : 0;
+  const total = r2(uR*(x?x.costo:0) + (q-uR)*c.unit);
+  const falta = (q-uR)>0 && !(c.unit>0) ? q-uR : 0;
+  return {c, q, total, real:x||null, uR, falta};
+}
 /* Ventas de la tabla con su desglose y su costo. Una venta (pack) puede traer varias
    publicaciones: el costo se suma por cada una; los cargos son de la venta entera. */
 function ventasCalc(){
   return D.ventas.map(v=>{
     let costo=0, sinCosto=0;
-    for(const it of (v.items||[])){ const c=costoItem(it.id, v.fecha||v.day); if(c.unit>0) costo+=c.unit*(+it.q||0); else sinCosto+=(+it.q||0); }
+    for(const it of (v.items||[])){ const k=costoVenta(v, it); costo+=k.total; sinCosto+=k.falta; }
     const liq = v.exacto && v.neto!=null;
     const cargos = r2((+v.comision||0)+(+v.costo_fijo||0)+(+v.cuotas||0)+(+v.envio||0)+(+v.retencion||0)+(+v.cheque||0)+(+v.cobro_mp||0)+(+v.cupon_vend||0)+(+v.otros||0));
     const recibe = liq ? r2((+v.neto||0)+(+v.reintegro_flex||0)) : null;
@@ -438,11 +455,11 @@ function pubsCalc(VC){
     for(const it of its){
       const w = tot ? ((+it.q||0)*(pu[it.id]||1))/tot : 1/its.length;
       const a = (ag[it.id] ??= nuevo(it.id, it.t));
-      const c = costoItem(it.id, v.fecha||v.day);
+      const k = costoVenta(v, it);
       a.ventas += 1; a.unidades += +it.q||0; a.precio += w*(+v.precio||0);
-      if(v.liq){ a.cargos += w*v.cargos; a.recibe += w*v.recibe; a.costo += c.unit*(+it.q||0); a.ganancia += w*v.recibe - c.unit*(+it.q||0); }
+      if(v.liq){ a.cargos += w*v.cargos; a.recibe += w*v.recibe; a.costo += k.total; a.ganancia += w*v.recibe - k.total; }
       else a.pendientes += 1;
-      if(!(c.unit>0)) a.sinCosto += +it.q||0;
+      a.sinCosto += k.falta;
     }
   }
   const lista = (D.pubs||[]).map(p=>{ const a = ag[p.id] || nuevo(p.id, p.titulo); return Object.assign({}, a, {pub:p, titulo:p.titulo, c:costoItem(p.id)}); });
@@ -454,8 +471,8 @@ function pubsCalc(VC){
 function costoPeriodo(){
   let costo=0, sinU=0; const sinItems=new Set();
   for(const v of D.ventas) for(const it of (v.items||[])){
-    const c=costoItem(it.id, v.fecha||v.day);
-    if(c.unit>0) costo += c.unit*(+it.q||0); else { sinU += +it.q||0; sinItems.add(it.id); }
+    const k=costoVenta(v, it);
+    costo += k.total; if(k.falta){ sinU += k.falta; sinItems.add(it.id); }
   }
   return {costo:r2(costo), sinU, sinItems:sinItems.size};
 }
@@ -650,7 +667,7 @@ function filaVenta(v){
 }
 function detalleVenta(v){
   const L = (t,x,tip)=> (+x) ? `<div title="${esc(tip||"")}">${t}</div><div class="m">${money(x)}</div>` : "";
-  const items = (v.items||[]).map(i=>{ const c=costoItem(i.id, v.fecha||v.day); return `<div>• ${esc(i.t)} × ${i.q} <small style="color:var(--gris2)">${esc(i.id)}</small></div><div class="m">${c.unit>0?`costo ${money(c.unit)} c/u <small style="color:var(--gris2)">(${esc(c.pr.display_name)}${c.factor!==1?" × "+c.factor:""}, ${c.via}; ${c.conHist?(c.vigDesde>Date.UTC(2001,0,1)?"vigente desde el "+new Date(c.vigDesde).toLocaleDateString("es-AR"):"primer costo registrado"):"costo de hoy"})</small>${c.revisar?` <span class="pill warn">¿factor ${c.sug}?</span>`:""}`:costoPill(c)}</div>`; }).join("");
+  const items = (v.items||[]).map(i=>{ const k=costoVenta(v, i), c=k.c; return `<div>• ${esc(i.t)} × ${i.q} <small style="color:var(--gris2)">${esc(i.id)}</small></div><div class="m">${k.real?`<span class="pill warn" title="${esc(k.real.nota)}">costo real ${money(k.real.costo)} c/u × ${k.uR}</span> <small style="color:var(--gris2)">${esc(k.real.nota)}</small>${k.uR<k.q?"<br>resto: ":""}`:""}${k.real&&k.uR>=k.q?"":(c.unit>0?`costo ${money(c.unit)} c/u <small style="color:var(--gris2)">(${esc(c.pr.display_name)}${c.factor!==1?" × "+c.factor:""}, ${c.via}; ${c.conHist?(c.vigDesde>Date.UTC(2001,0,1)?"vigente desde el "+new Date(c.vigDesde).toLocaleDateString("es-AR"):"primer costo registrado"):"costo de hoy"})</small>${c.revisar?` <span class="pill warn">¿factor ${c.sug}?</span>`:""}`:costoPill(c))}</div>`; }).join("");
   if(!v.liq) return `<div class="desg">${items}<div class="tot">Precio</div><div class="m tot">${money(v.precio)}</div></div><p style="font-size:12px;color:var(--gris);margin-top:10px">Todavía sin liquidar: cuando Mercado Pago acredite el pago aparece el desglose completo.</p>`;
   const otros = r2((+v.cheque||0)+(+v.cobro_mp||0)+(+v.otros||0));
   return `<div class="desg">${items}
