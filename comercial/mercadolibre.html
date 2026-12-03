@@ -115,7 +115,7 @@
   .cod.eq{background:var(--okbg);color:var(--ok)} .cod.ne{background:var(--warnbg);color:var(--warn)}
   .foto{width:38px;height:38px;border-radius:8px;object-fit:contain;background:#fff;border:1px solid var(--line)}
   .neg{color:var(--bad)} .pos{color:var(--ok)}
-  table.t.comp{font-size:12.5px} table.t.comp td,table.t.comp th{padding:8px 7px} table.t.comp td.tit{min-width:210px;max-width:270px} table.t.comp td.tit small{font-size:11px} table.t.comp td.rec{min-width:190px;max-width:250px} table.t.comp td.co{white-space:normal;max-width:120px} table.t.comp td.co .pill{white-space:normal;margin:1px 0} table.t.comp td.rec .pill{white-space:normal;line-height:1.4;text-align:left;padding:4px 9px}
+  table.t.comp{font-size:12.5px} table.t.comp td,table.t.comp th{padding:8px 7px} table.t.comp td.tit{min-width:210px;max-width:270px} table.t.comp td.tit small{font-size:11px} table.t.comp td.rec{min-width:190px;max-width:250px} table.t.comp td.co{white-space:normal;max-width:120px} table.t.comp td.co .pill{white-space:normal;margin:1px 0} table.t.comp .regla{font-size:11px;color:var(--gris2);margin-top:4px;display:flex;align-items:center;gap:4px;flex-wrap:wrap} table.t.comp .lap{border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:0 6px;font-size:12px;line-height:18px;cursor:pointer;color:var(--teal-deep)} table.t.comp .lap:hover{border-color:var(--teal)} table.t.comp td.rec .pill{white-space:normal;line-height:1.4;text-align:left;padding:4px 9px}
   .pill{display:inline-block;font-size:11px;font-weight:800;padding:2px 8px;border-radius:99px;white-space:nowrap}
   .pill.ok{background:var(--okbg);color:var(--ok)} .pill.bad{background:var(--badbg);color:var(--bad)}
   .pill.neu{background:#EEF2F1;color:var(--gris)} .pill.warn{background:var(--warnbg);color:var(--warn)}
@@ -738,9 +738,12 @@ function pintarPubs(cu, R){
    ventajas que le faltan (envío en el día, Full…); más los cargos de ML a ese precio
    (listing_prices), el costo del envío gratis y las promociones a las que puede entrar.
    Acá se le suma el costo del Core (el de HOY: es para decidir el precio que viene, no para medir
-   lo vendido) y la regla de ml_competencia_reglas ('*' = general: margen mínimo sobre el precio
-   después de cargos de ML y envío). Las publicaciones que no son de catálogo no tienen
-   competencia visible por la API (la búsqueda de ML da 403). */
+   lo vendido) y las REGLAS (ml_competencia_reglas): margen mínimo y tope de descuento, por
+   publicación > por categoría de ML > general ('*'); cada campo vacío hereda del nivel de arriba
+   (Diego: «en los guantes el margen debe ser menor para competir, en otros podemos llegar a uno
+   mayor, y en los de mucha rentabilidad un tope de descuento para no regalar plata»).
+   El tope de descuento se mide sobre el precio de LISTA de la publicación.
+   Las publicaciones que no son de catálogo no tienen competencia visible por la API. */
 async function leerComp(){
   D.comp = null; D.compErr = null;
   try{
@@ -763,47 +766,69 @@ async function leerComp(){
     D.comp = { ts, filas: fx.data||[], hist, reglas };
   }catch(e){ D.compErr = String(e.message||e); D.comp = null; }
 }
+async function releerReglas(){
+  const rg = await EYG.supa().from("ml_competencia_reglas").select("*");
+  if(rg.error) throw new Error(rg.error.message);
+  const reglas = {}; for(const r of (rg.data||[])) reglas[r.item_id] = r;
+  D.comp.reglas = reglas;
+}
 const BOOST = { same_day_shipping:"envío en el día", fulfillment:"Full", free_shipping:"envío gratis", free_installments:"cuotas sin interés", shipping_collect:"colecta", lead_time:"tiempo de entrega", shipping_cost:"costo de envío" };
 const nomB = a => (a||[]).map(b=>BOOST[b]||b).join(", ");
+const nn = v => v===null||v===undefined||v==="" ? null : +v;
+const pctN = v => (Math.round(v*10)/10).toLocaleString("es-AR",{maximumFractionDigits:1})+"%";
+/* La regla que vale para una publicación: cada campo, del nivel más cercano que lo tenga. */
+function reglaDe(x){
+  const R = D.comp.reglas, g = R["*"]||{}, c = R["cat:"+x.categoria]||{}, i = R[x.item_id]||{};
+  const pick = k => nn(i[k])!=null ? [nn(i[k]),"publicación"] : nn(c[k])!=null ? [nn(c[k]),"categoría"] : nn(g[k])!=null ? [nn(g[k]),"general"] : [null,"general"];
+  const [min, fMin] = pick("margen_min_pct"), [tope, fTope] = pick("descuento_max_pct");
+  return { min: min==null?10:min, fMin, tope, fTope, umbral: +g.envio_gratis_desde || 33000, propia: !!R[x.item_id], deCat: !!R["cat:"+x.categoria] };
+}
 /* Cargos de ML a un precio cualquiera, a partir de los leídos a un precio de referencia p0
    (aprox. fuera de ese precio: el cargo fijo cambia por tramo). */
 function cargoA(p, cg, p0){ if(!cg) return null; if(Math.abs(p-p0)<0.01) return +cg.total||0; return p*((+cg.pct||0)/100 + (p0?(+cg.cuotas||0)/p0:0)) + (+cg.fijo||0); }
-function calcComp(x, regla, umbral){
+function calcComp(x){
+  const RG = reglaDe(x), umbral = RG.umbral;
   const c = costoItem(x.item_id, new Date().toISOString());
   const costo = c.unit>0 ? c.unit : null;
-  const venta = +x.precio_venta || +x.precio || 0, ganar = x.precio_ganar!=null ? +x.precio_ganar : null;
+  const venta = +x.precio_venta || +x.precio || 0, ganar = x.precio_ganar!=null ? +x.precio_ganar : null, lista = +x.precio || venta;
   const env = p => p >= umbral ? (+x.envio_costo||0) : 0;
   const gan = (p, cg, p0) => costo==null || !cg ? null : p - cargoA(p, cg, p0) - env(p) - costo;
   const gHoy = gan(venta, x.cargos_hoy, venta), gGanar = ganar!=null ? gan(ganar, x.cargos_ganar||x.cargos_hoy, ganar) : null;
   const mHoy = gHoy!=null && venta ? gHoy/venta : null, mGanar = gGanar!=null && ganar ? gGanar/ganar : null;
-  const min = (+regla.margen_min_pct||0)/100;
-  // precio más bajo que deja el margen mínimo (aprox.)
+  const min = RG.min/100;
+  // pisos: el que deja el margen mínimo (aprox.) y el del tope de descuento sobre la lista
   let pMin = null; const cg = x.cargos_ganar||x.cargos_hoy;
   if(costo!=null && cg){ const k = 1 - (+cg.pct||0)/100 - min; if(k>0){ pMin = (costo + (+cg.fijo||0))/k; if(pMin>=umbral) pMin = (costo + (+cg.fijo||0) + (+x.envio_costo||0))/k; } }
+  const pTope = RG.tope!=null && lista ? lista*(1-RG.tope/100) : null;
+  const piso = Math.max(pMin||0, pTope||0) || null;
+  const descGanar = ganar!=null && lista ? 1 - ganar/lista : null;
+  const pasaTope = p => pTope!=null && p < pTope - 0.5;
   // promociones compartidas: si el precio para ganar entra en su rango, ML pone una parte
   let promo = null;
   if(ganar!=null && costo!=null) for(const p of (x.promos||[])){
     if(p.estado!=="candidate" || !(p.flex_min>0 && p.flex_max>0) || !(+p.meli_pct>0)) continue;
     const pc = Math.min(ganar, +p.flex_max); if(pc < +p.flex_min) continue;
-    const ratio = (+p.meli_pct)/((+p.meli_pct)+(+p.vendedor_pct||0)), orig = +p.original || +x.precio;
+    const ratio = (+p.meli_pct)/((+p.meli_pct)+(+p.vendedor_pct||0)), orig = +p.original || lista;
     const ml = (orig - pc)*ratio, efectivo = pc + ml, g = gan(efectivo, cg, ganar);
-    if(g!=null && (!promo || g > promo.g)) promo = { p, comprador: pc, ml, efectivo, g, m: g/efectivo };
+    // el tope se mide sobre lo que pone EyG: lo que pone ML no es plata nuestra
+    if(g!=null && !pasaTope(efectivo) && (!promo || g > promo.g)) promo = { p, comprador: pc, ml, efectivo, g, m: g/efectivo };
   }
   let rec, cls, orden;
   if(x.estado==="error"){ rec="ML no respondió en esta foto"; cls="neu"; orden=9; }
   else if(costo==null){ rec="Falta el costo: vinculá la publicación con Odoo"; cls="warn"; orden=7; }
-  else if(x.estado==="winning"){ if(mHoy<min){ rec=`Ganás, pero con margen ${pctTxt(gHoy,venta)} (mínimo ${pctTxt(min,1)})`; cls="warn"; orden=4; } else { rec="Ganando: no tocar"; cls="ok"; orden=6; } }
+  else if(x.estado==="winning"){ if(mHoy<min){ rec=`Ganás, pero con margen ${pctTxt(gHoy,venta)} (mínimo ${pctN(RG.min)})`; cls="warn"; orden=4; } else { rec="Ganando: no tocar"; cls="ok"; orden=6; } }
   else if(ganar==null){ rec="ML no da precio para ganar"; cls="neu"; orden=8; }
   else if((x.motivo||[]).includes("no_improvement_price") && ganar>=venta){ rec="Bajar el precio no alcanza: ML no la pone primera por precio"; cls="neu"; orden=5; }
   else if(promo && promo.m>=min && promo.g > gGanar){ rec=`Entrar en «${promo.p.nombre||promo.p.tipo}»: el comprador paga ${money(promo.comprador)}, ML pone ${money(promo.ml)} · margen ${pctTxt(promo.g,promo.efectivo)}`; cls="ok"; orden=1; }
+  else if(gGanar>=0 && pasaTope(ganar)){ rec=`Se gana a ${money(ganar)}, pero es ${pctN(descGanar*100)} de descuento sobre la lista (tope ${pctN(RG.tope)}): a decidir`; cls="warn"; orden=2; }
   else if(mGanar>=min){ rec=`Bajar a ${money(ganar)} · margen ${pctTxt(gGanar,ganar)}`; cls="ok"; orden=1; }
-  else if(gGanar>=0){ rec=`Se gana a ${money(ganar)} pero con margen ${pctTxt(gGanar,ganar)} (mínimo ${pctTxt(min,1)}): a decidir`; cls="warn"; orden=2; }
+  else if(gGanar>=0){ rec=`Se gana a ${money(ganar)} pero con margen ${pctTxt(gGanar,ganar)} (mínimo ${pctN(RG.min)}): a decidir`; cls="warn"; orden=2; }
   else { const envDia = (x.ganador_tiene||[]).includes("same_day_shipping") && (x.nos_faltan||[]).includes("same_day_shipping");
     rec = `No conviene: a ${money(ganar)} se pierde ${money(-gGanar)} por venta` + (envDia?" · el que gana tiene envío en el día":""); cls="bad"; orden=3; }
   // cambios en 24 h
   const h = (D.comp.hist||{})[x.item_id]||[], h0 = h[0];
   const cambio = h0 && (h0.estado!==x.estado || (h0.precio_ganar && ganar && Math.abs(ganar/h0.precio_ganar-1)>=0.03)) ? h0 : null;
-  return { x, c, costo, venta, ganar, gHoy, mHoy, gGanar, mGanar, min, pMin, promo, rec, cls, orden, cambio };
+  return { x, c, RG, costo, venta, lista, ganar, gHoy, mHoy, gGanar, mGanar, min, pMin, pTope, piso, descGanar, promo, rec, cls, orden, cambio };
 }
 function pintarComp(cu){
   if(D.comp===null && !D.compErr){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Leyendo la última foto de la competencia…</p>`; leerComp().then(()=>{ if(ST.tab==="comp") pintar(); }); return; }
@@ -811,43 +836,49 @@ function pintarComp(cu){
   if(D.pubs===null){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Leyendo los costos en Odoo…</p>`; return; }
   const C = D.comp, gen = C.reglas["*"] || {margen_min_pct:10, envio_gratis_desde:33000}, umbral = +gen.envio_gratis_desde || 33000;
   if(!C.ts){ cu.innerHTML = `<div class="nota">Todavía no hay ninguna foto de la competencia. Se toma sola cada 30 minutos.</div>`; return; }
-  const todas = C.filas.map(x=>calcComp(x, C.reglas[x.item_id]||gen, umbral));
+  const todas = C.filas.map(calcComp);
   const F = { todas:()=>true, accion:r=>r.orden===1, decidir:r=>r.orden===2, noconv:r=>r.orden===3||r.orden===5, ganando:r=>r.x.estado==="winning", bajo:r=>r.orden===4, cambios:r=>!!r.cambio, sincosto:r=>r.orden===7 };
   const cnt = k=>todas.filter(F[k]).length;
   let L = todas.filter(F[ST.fC]||F.todas);
-  const q = ST.qC.trim().toLowerCase(); if(q) L = L.filter(r=>(r.x.titulo+" "+r.x.item_id+" "+(r.c.pr?r.c.pr.display_name:"")).toLowerCase().includes(q));
+  const q = ST.qC.trim().toLowerCase(); if(q) L = L.filter(r=>(r.x.titulo+" "+r.x.item_id+" "+(r.x.categoria_nombre||"")+" "+(r.c.pr?r.c.pr.display_name:"")).toLowerCase().includes(q));
   const o = ST.ordC, val=(r,k)=> k==="orden"? r.orden*1e9 - (r.gGanar||0) : k==="titulo"? r.x.titulo : r[k];
   L.sort((a,b)=>{ const x=val(a,o.k), y=val(b,o.k); return (x==null)-(y==null) || (typeof x==="string"? x.localeCompare(y): (x-y))*o.d; });
   const hace = Math.round((Date.now()-new Date(C.ts).getTime())/60000);
+  const nCat = Object.keys(C.reglas).filter(k=>k.startsWith("cat:")).length, nPub = Object.keys(C.reglas).filter(k=>/^MLA/.test(k)).length;
   const th=(k,t,tip,n)=>`<th class="ord ${n?"n":""}" data-o="${k}" title="${esc(tip)} (tocá para ordenar)">${t}${o.k===k?(o.d<0?" ↓":" ↑"):""}</th>`;
   const kpi=(k,lb,v,sub,cl)=>`<div class="kpi" data-f="${k}"><div class="lb">${lb}</div><div class="vl ${cl||""}">${v}</div><div class="sub">${sub}</div></div>`;
   cu.innerHTML = `
-    <div class="nota"><b>Fase 1: sólo mira y recomienda, no cambia precios.</b> Foto de Mercado Libre de hace ${hace<1?"menos de un minuto":hace+" min"} (${new Date(C.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}); se toma sola cada 30 minutos.
-      Margen mínimo: <b>${pctTxt(+gen.margen_min_pct,100)}</b> del precio, después de los cargos de ML y del envío gratis (desde ${money(umbral)}). Costo = el de hoy en el Core. Sólo publicaciones de catálogo: las demás no tienen competencia visible.
-      <button class="btn" id="fotoYa" style="margin-left:8px;padding:3px 10px;font-size:12px" title="Pide la foto a Mercado Libre ahora (tarda unos 20 segundos)">↻ Foto ahora</button></div>
+    <div class="nota"><b>Fase 1: sólo mira y recomienda, no cambia precios.</b> Foto de Mercado Libre de hace ${hace<1?"menos de un minuto":hace+" min"} (${new Date(C.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}); se toma sola cada 30 minutos. Costo = el de hoy en el Core; margen = ganancia sobre el precio, después de los cargos de ML y del envío gratis (desde ${money(umbral)}). Sólo publicaciones de catálogo: las demás no tienen competencia visible.<br>
+      <b>Reglas:</b> general margen mínimo ${pctN(nn(gen.margen_min_pct)??10)}${nn(gen.descuento_max_pct)!=null?" · tope de descuento "+pctN(nn(gen.descuento_max_pct)):" · sin tope de descuento"}; ${nCat} por categoría y ${nPub} por publicación. Cada fila muestra la suya: tocá ✎ para cambiarla.
+      <span style="display:inline-flex;gap:6px;margin-left:6px"><button class="btn" id="verReglas" style="padding:3px 10px;font-size:12px">Ver todas las reglas</button><button class="btn" id="fotoYa" style="padding:3px 10px;font-size:12px" title="Pide la foto a Mercado Libre ahora (tarda unos 15 segundos)">↻ Foto ahora</button></span></div>
     <div class="kpis" style="margin-bottom:16px">
       ${kpi("ganando","Ganando", cnt("ganando"), `de ${todas.length} publicaciones de catálogo`, "t")}
-      ${kpi("accion","Se pueden ganar", cnt("accion"), "con el margen mínimo o más")}
-      ${kpi("decidir","A decidir", cnt("decidir"), "se ganan con margen bajo")}
+      ${kpi("accion","Se pueden ganar", cnt("accion"), "respetando las reglas")}
+      ${kpi("decidir","A decidir", cnt("decidir"), "margen bajo o pasa el tope de descuento")}
       ${kpi("noconv","No conviene", cnt("noconv"), "ganar exige perder plata", "neg")}
       ${kpi("cambios","Cambios en 24 h", cnt("cambios"), "estado o precio para ganar")}
     </div>
     <div class="tbar">
-      <input type="search" id="qC" placeholder="Buscar publicación o producto de Odoo…" value="${esc(ST.qC)}">
+      <input type="search" id="qC" placeholder="Buscar publicación, categoría o producto de Odoo…" value="${esc(ST.qC)}">
       <div class="chips">${[["todas","Todas"],["accion","Se pueden ganar"],["decidir","A decidir"],["noconv","No conviene"],["ganando","Ganando"],["bajo","Ganando con margen bajo"],["cambios","Cambios en 24 h"],["sincosto","Sin costo"]].map(([k,t])=>`<button class="chip ${ST.fC===k?"on":""}" data-f="${k}">${t} (${cnt(k)})</button>`).join("")}</div>
       <button class="btn" id="csvC" style="margin-left:auto">Descargar Excel</button>
     </div>
     <div class="card"><div class="tw"><table class="t comp">
-      <thead><tr>${th("titulo","Publicación","Título, estado contra la competencia y producto de Odoo")}${th("venta","Precio hoy","Lo que paga hoy el comprador",1)}${th("ganar","Para ganar","Precio al que ML pone primera a la publicación (price_to_win)",1)}<th class="n" title="Precio del que gana hoy y las ventajas que tiene">Gana hoy</th>${th("costo","Costo","Costo de hoy en el Core",1)}${th("mHoy","Margen hoy","Ganancia sobre el precio de hoy",1)}${th("mGanar","Margen al ganar","Ganancia sobre el precio para ganar",1)}${th("orden","Qué hacer","Recomendación")}</tr></thead>
+      <thead><tr>${th("titulo","Publicación","Título, estado contra la competencia y producto de Odoo")}${th("venta","Precio hoy","Lo que paga hoy el comprador",1)}${th("ganar","Para ganar","Precio al que ML pone primera a la publicación (price_to_win)",1)}<th class="n" title="Precio del que gana hoy y las ventajas que tiene">Gana hoy</th>${th("costo","Costo","Costo de hoy en el Core",1)}${th("mHoy","Margen hoy","Ganancia sobre el precio de hoy",1)}${th("mGanar","Margen al ganar","Ganancia sobre el precio para ganar",1)}${th("orden","Qué hacer","Recomendación y la regla que se aplicó")}</tr></thead>
       <tbody>${L.length? L.map(filaComp).join("") : `<tr><td colspan="8" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
     </table></div></div>`;
   const qi=document.getElementById("qC"); qi.oninput=EYG.debounce(()=>{ ST.qC=qi.value; pintarComp(cu); const n=document.getElementById("qC"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
   cu.querySelectorAll(".chip,.kpi[data-f]").forEach(b=>b.onclick=()=>{ ST.fC=b.dataset.f; pintarComp(cu); });
   cu.querySelectorAll("th.ord").forEach(t=>t.onclick=()=>{ const k=t.dataset.o; ST.ordC={k, d: ST.ordC.k===k ? -ST.ordC.d : (k==="orden"||k==="titulo"?1:-1)}; pintarComp(cu); });
   cu.querySelectorAll("tr.fila").forEach(tr=>tr.onclick=e=>{ if(e.target.closest("a,button")) return; ST.abiertaC = ST.abiertaC===tr.dataset.id ? null : tr.dataset.id; pintarComp(cu); });
-  document.getElementById("fotoYa").onclick=async e=>{ const b=e.target; b.disabled=true; b.textContent="Pidiendo la foto…"; try{ await fn("competencia_foto"); D.comp=null; pintarComp(cu); }catch(err){ b.disabled=false; b.textContent="↻ Foto ahora"; alert("No se pudo: "+(err.message||err)); } };
-  document.getElementById("csvC").onclick=()=>bajarCsv("competencia-ml",["ID","Publicación","Estado","Producto Odoo","Precio hoy","Precio para ganar","Precio del que gana","Ventajas del que gana","Nos falta","Costo","Ganancia hoy","Margen hoy %","Ganancia al ganar","Margen al ganar %","Precio mínimo con margen","Qué hacer"],
-    L.map(r=>[r.x.item_id,r.x.titulo,r.x.estado,r.c.pr?r.c.pr.display_name:"",r.venta,r.ganar,r.x.ganador_precio,nomB(r.x.ganador_tiene),nomB(r.x.nos_faltan),r.costo,r.gHoy==null?"":r2(r.gHoy),r.mHoy==null?"":r2(r.mHoy*100),r.gGanar==null?"":r2(r.gGanar),r.mGanar==null?"":r2(r.mGanar*100),r.pMin==null?"":r2(r.pMin),r.rec]));
+  cu.querySelectorAll("[data-regla]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); editarRegla(todas.find(r=>r.x.item_id===b.dataset.regla), cu); });
+  document.getElementById("verReglas").onclick=()=>verReglas(todas, cu);
+  document.getElementById("fotoYa").onclick=async e=>{ const b=e.target; b.disabled=true; b.textContent="Pidiendo la foto…"; try{ await fn("competencia_foto"); D.comp=null; pintarComp(cu); }catch(err){ b.disabled=false; b.textContent="↻ Foto ahora"; ventana("No se pudo", `<p>${esc(String(err.message||err))}</p>`); } };
+  document.getElementById("csvC").onclick=()=>bajarCsv("competencia-ml",["ID","Publicación","Categoría ML","Estado","Producto Odoo","Precio lista","Precio hoy","Precio para ganar","Descuento sobre lista para ganar %","Precio del que gana","Ventajas del que gana","Nos falta","Costo","Ganancia hoy","Margen hoy %","Ganancia al ganar","Margen al ganar %","Margen mínimo %","Tope descuento %","Piso","Qué hacer"],
+    L.map(r=>[r.x.item_id,r.x.titulo,r.x.categoria_nombre||r.x.categoria,r.x.estado,r.c.pr?r.c.pr.display_name:"",r.lista,r.venta,r.ganar,r.descGanar==null?"":r2(r.descGanar*100),r.x.ganador_precio,nomB(r.x.ganador_tiene),nomB(r.x.nos_faltan),r.costo,r.gHoy==null?"":r2(r.gHoy),r.mHoy==null?"":r2(r.mHoy*100),r.gGanar==null?"":r2(r.gGanar),r.mGanar==null?"":r2(r.mGanar*100),r.RG.min,r.RG.tope==null?"":r.RG.tope,r.piso==null?"":r2(r.piso),r.rec]));
+}
+function textoRegla(RG){
+  return `mín ${pctN(RG.min)}${RG.fMin!=="general"?" ("+RG.fMin+")":""}${RG.tope!=null?` · tope ${pctN(RG.tope)}${RG.fTope!=="general"?" ("+RG.fTope+")":""}`:""}`;
 }
 function filaComp(r){
   const x=r.x, ab=ST.abiertaC===x.item_id, yo = x.ganador_item===x.item_id;
@@ -855,13 +886,13 @@ function filaComp(r){
   const vis = {maximum:"se lleva casi todas las visitas",medium:"comparte las visitas",minimum:"casi no recibe visitas"}[x.visitas]||"";
   let h = `<tr class="fila" data-id="${esc(x.item_id)}">
     <td class="tit"><a href="https://articulo.mercadolibre.com.ar/${esc(x.item_id.replace(/^MLA/,"MLA-"))}" target="_blank" rel="noopener">${esc(x.titulo)}</a> <span class="pill ${EST[0]}" title="${esc(vis)}">${EST[1]}</span>${r.cambio?` <span class="pill neu" title="Hace 24 h: ${esc(r.cambio.estado||"")} · para ganar ${r.cambio.precio_ganar?money(r.cambio.precio_ganar):"—"}">cambió</span>`:""}${r.c.pr?`<small>↳ ${esc(r.c.pr.display_name)}${r.c.factor!==1?" × "+r.c.factor:""}</small>`:""}</td>
-    <td class="n">${money(r.venta)}${+x.precio>r.venta+0.5?`<br><small style="color:var(--gris2)">lista ${money(x.precio)}</small>`:""}</td>
+    <td class="n">${money(r.venta)}${r.lista>r.venta+0.5?`<br><small style="color:var(--gris2)">lista ${money(r.lista)}</small>`:""}</td>
     <td class="n">${r.ganar!=null?money(r.ganar):"—"}${r.ganar!=null&&r.venta&&Math.abs(r.ganar-r.venta)>0.5?`<br><small style="color:var(--gris2)">${pctTxt(r.ganar-r.venta,r.venta)}</small>`:""}</td>
     <td class="n">${yo?"<b>EyG</b>":x.ganador_precio!=null?money(x.ganador_precio):"—"}${!yo&&(x.ganador_tiene||[]).length?`<br><small style="color:var(--gris2)">${esc(nomB((x.ganador_tiene||[]).filter(b=>b!=="shipping_collect")))}</small>`:""}</td>
     <td class="n co">${r.costo!=null?money(r.costo):costoPill(r.c)}</td>
     <td class="n ${r.gHoy<0?"neg":""}">${r.mHoy==null?"—":pctTxt(r.gHoy,r.venta)}</td>
     <td class="n ${r.gGanar<0?"neg":""}">${r.mGanar==null?"—":pctTxt(r.gGanar,r.ganar)}</td>
-    <td class="rec"><span class="pill ${r.cls}">${esc(r.rec)}</span></td></tr>`;
+    <td class="rec"><span class="pill ${r.cls}">${esc(r.rec)}</span><div class="regla"><span title="Margen mínimo y tope de descuento que se aplicaron, y de dónde salen">${esc(textoRegla(r.RG))}</span> <button class="lap" data-regla="${esc(x.item_id)}" title="Cambiar la regla de esta publicación o de su categoría">✎</button></div></td></tr>`;
   if(ab) h += `<tr class="det"><td colspan="8">${detalleComp(r)}</td></tr>`;
   return h;
 }
@@ -870,18 +901,65 @@ function detalleComp(r){
   const coma = v => String(v??"").replace(".",",");
   const hist = ((D.comp.hist||{})[x.item_id]||[]).filter((h,i,a)=>i===0||h.estado!==a[i-1].estado||h.precio_ganar!==a[i-1].precio_ganar||h.ganador_precio!==a[i-1].ganador_precio);
   const pr = (x.promos||[]).map(p=>`<div>${esc(p.nombre||p.tipo)} <small style="color:var(--gris2)">${esc(p.tipo)} · ${p.estado==="started"?"<b>adentro</b>":p.estado==="candidate"?"puede entrar":esc(p.estado)}${p.hasta?" · hasta "+esc(String(p.hasta).slice(8,10)+"/"+String(p.hasta).slice(5,7)):""}</small></div><div class="m">${+p.precio>0?money(p.precio):"—"}${p.meli_pct?` <small>(EyG ${coma(p.vendedor_pct)}% · ML ${coma(p.meli_pct)}%)</small>`:""}${p.flex_min&&p.flex_max?` <small>rango ${money(p.flex_min)}–${money(p.flex_max)}</small>`:""}</div>`).join("");
-  const umbral = +((D.comp.reglas["*"]||{}).envio_gratis_desde)||33000;
   return `<div class="desg" style="margin-bottom:12px">
+      <div>Categoría de ML</div><div class="m">${esc(x.categoria_nombre||x.categoria||"—")}</div>
       <div>Cargos de ML a ${money(r.venta)}</div><div class="m">${money(cg.total)} <small>(${coma(cg.pct)}%${cg.fijo?" + fijo "+money(cg.fijo):""}${cg.cuotas?" + cuotas "+money(cg.cuotas):""})</small></div>
       ${r.ganar!=null&&Math.abs(r.ganar-r.venta)>0.5?`<div>Cargos de ML a ${money(r.ganar)}</div><div class="m">${money(cw.total)} <small>(${coma(cw.pct)}%${cw.fijo?" + fijo "+money(cw.fijo):""})</small></div>`:""}
-      <div>Envío gratis</div><div class="m">${x.envio_costo?money(x.envio_costo)+" por venta, lo paga EyG desde "+money(umbral):"no tiene costo para EyG"}</div>
+      <div>Envío gratis</div><div class="m">${x.envio_costo?money(x.envio_costo)+" por venta, lo paga EyG desde "+money(r.RG.umbral):"no tiene costo para EyG"}</div>
       <div>Ganancia por venta</div><div class="m">hoy ${r.gHoy==null?"—":money(r.gHoy)} · al ganar ${r.gGanar==null?"—":money(r.gGanar)}</div>
-      ${r.pMin?`<div title="Precio más bajo que deja el margen mínimo (aproximado)">Piso con margen ${pctTxt(r.min,1)}</div><div class="m">${money(r.pMin)}</div>`:""}
+      ${r.descGanar!=null&&r.ganar<r.lista-0.5?`<div>Descuento sobre la lista para ganar</div><div class="m">${pctN(r.descGanar*100)} <small>(lista ${money(r.lista)})</small></div>`:""}
+      ${r.pMin?`<div title="Precio más bajo que deja el margen mínimo (aproximado)">Piso por margen ${pctN(r.RG.min)}</div><div class="m">${money(r.pMin)}</div>`:""}
+      ${r.pTope?`<div title="Precio de lista menos el tope de descuento">Piso por tope de descuento ${pctN(r.RG.tope)}</div><div class="m">${money(r.pTope)}</div>`:""}
       <div>Ventajas del que gana que EyG no tiene</div><div class="m">${esc(nomB((x.ganador_tiene||[]).filter(b=>(x.nos_faltan||[]).includes(b))))||"—"}</div>
       <div>A EyG le falta</div><div class="m">${esc(nomB(x.nos_faltan))||"—"}</div>
     </div>
     ${pr?`<b style="font-size:12px">Promociones</b><div class="desg" style="margin:6px 0 12px">${pr}</div>`:""}
     ${hist.length>1?`<b style="font-size:12px">Últimas 24 h</b><div class="desg" style="margin-top:6px">${hist.map(h=>`<div>${new Date(h.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</div><div class="m">${esc(h.estado||"")} · hoy ${money(h.precio_venta)} · para ganar ${h.precio_ganar?money(h.precio_ganar):"—"} · gana ${h.ganador_precio?money(h.ganador_precio):"—"}</div>`).join("")}</div>`:""}`;
+}
+/* Editar la regla: de esta publicación, de toda su categoría de ML o la general. */
+function editarRegla(r, cu){
+  if(!r) return;
+  const x=r.x, R=D.comp.reglas, catK="cat:"+x.categoria;
+  const nCat = D.comp.filas.filter(f=>f.categoria===x.categoria).length;
+  const ini = R[x.item_id] ? "pub" : R[catK] ? "cat" : "pub";
+  const inp = (id,v,ph)=>`<input type="text" inputmode="decimal" id="${id}" value="${v==null?"":String(v).replace(".",",")}" placeholder="${ph}" style="width:90px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px">`;
+  ventana("Regla de competencia", `
+    <p style="font-size:13px;margin:0 0 10px"><b>${esc(x.titulo)}</b><br><small style="color:var(--gris)">Categoría de ML: ${esc(x.categoria_nombre||x.categoria)} (${nCat} publicación${nCat===1?"":"es"} de EyG) · hoy se aplica: ${esc(textoRegla(r.RG))}</small></p>
+    <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;margin-bottom:12px">
+      <label><input type="radio" name="alc" value="pub" ${ini==="pub"?"checked":""}> Sólo esta publicación</label>
+      <label><input type="radio" name="alc" value="cat" ${ini==="cat"?"checked":""}> Toda la categoría «${esc(x.categoria_nombre||x.categoria)}»</label>
+      <label><input type="radio" name="alc" value="gen"> La regla general (todas las que no tengan una propia)</label>
+    </div>
+    <div id="rcampos"></div>
+    <p style="font-size:12px;color:var(--gris);margin:10px 0 0;line-height:1.5"><b>Margen mínimo:</b> ganancia sobre el precio después de los cargos de ML y del envío; por debajo, no se recomienda bajar. <b>Tope de descuento:</b> cuánto, como máximo, se puede bajar respecto del precio de lista (${money(r.lista)}); sirve para no regalar plata en los productos más rentables. Vacío = usa el de la categoría o el general.</p>
+    <p id="rmsg" style="font-size:13px;margin:8px 0 0"></p>
+    <p style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" id="rdel" style="display:none">Borrar esta regla</button><button class="btn pri" id="rok">Guardar</button></p>`);
+  const campos = ()=>{
+    const a = document.querySelector('input[name="alc"]:checked').value, k = a==="pub"?x.item_id:a==="cat"?catK:"*", cur = R[k]||{};
+    document.getElementById("rcampos").innerHTML = `<p style="font-size:13px;margin:0 0 8px">Margen mínimo: ${inp("rmin", nn(cur.margen_min_pct), a==="gen"?"10":"hereda")} % &nbsp; Tope de descuento: ${inp("rtope", nn(cur.descuento_max_pct), "sin tope")} %</p>`;
+    document.getElementById("rdel").style.display = (k!=="*" && R[k]) ? "" : "none";
+    return k;
+  };
+  document.querySelectorAll('input[name="alc"]').forEach(i=>i.onchange=campos); campos();
+  const msg = t=>{ document.getElementById("rmsg").innerHTML = t; };
+  const enviar = async (extra)=>{
+    const a = document.querySelector('input[name="alc"]:checked').value, k = a==="pub"?x.item_id:a==="cat"?catK:"*";
+    const b = document.getElementById("rok"); b.disabled = true;
+    try{
+      await fn("competencia_regla", Object.assign({ clave:k, margen_min_pct: document.getElementById("rmin").value.trim()||null, descuento_max_pct: document.getElementById("rtope").value.trim()||null, nombre: a==="cat" ? (x.categoria_nombre||x.categoria) : a==="pub" ? x.titulo : "General" }, extra||{}));
+      await releerReglas(); cerrarVentana(); pintarComp(cu);
+    }catch(e){ b.disabled=false; msg(`<span class="neg">No se pudo guardar: ${esc(String(e.message||e))}</span>`); }
+  };
+  document.getElementById("rok").onclick = ()=>enviar();
+  document.getElementById("rdel").onclick = ()=>enviar({borrar:true});
+}
+function verReglas(todas, cu){
+  const R = D.comp.reglas, ks = Object.keys(R).sort((a,b)=>(a==="*"?-1:b==="*"?1:a.startsWith("cat:")===b.startsWith("cat:")?a.localeCompare(b):a.startsWith("cat:")?-1:1));
+  const cuantas = k => k==="*" ? todas.filter(r=>r.RG.fMin==="general"&&(r.RG.fTope==="general")).length : k.startsWith("cat:") ? todas.filter(r=>"cat:"+r.x.categoria===k).length : 1;
+  const v = x => x==null||x==="" ? "—" : pctN(+x);
+  ventana("Reglas de competencia", `<div class="tw"><table class="t" style="font-size:12.5px"><thead><tr><th>Se aplica a</th><th class="n">Margen mín.</th><th class="n">Tope desc.</th><th class="n">Publ.</th><th>Cambió</th></tr></thead><tbody>
+    ${ks.map(k=>{ const r=R[k]; return `<tr><td>${k==="*"?"<b>General</b>":k.startsWith("cat:")?"Categoría · "+esc(r.nombre||k.slice(4)):"Publicación · "+esc(r.nombre||k)}</td><td class="n">${v(r.margen_min_pct)}</td><td class="n">${v(r.descuento_max_pct)}</td><td class="n">${cuantas(k)}</td><td><small>${esc((r.actualizado_por||"").split("@")[0])} ${r.actualizado_en?new Date(r.actualizado_en).toLocaleDateString("es-AR"):""}</small></td></tr>`; }).join("")}
+  </tbody></table></div><p style="font-size:12px;color:var(--gris);margin-top:10px">«—» = usa el de la categoría o el general. Para cambiar una, tocá ✎ en cualquier publicación.</p>`);
 }
 
 function costoPill(c){
