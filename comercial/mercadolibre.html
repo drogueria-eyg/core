@@ -791,7 +791,12 @@ function cargoA(p, cg, p0){ if(!cg) return null; if(Math.abs(p-p0)<0.01) return 
 function calcComp(x){
   const RG = reglaDe(x), umbral = RG.umbral;
   const c = costoItem(x.item_id, new Date().toISOString());
-  const costo = c.unit>0 ? c.unit : null;
+  // Costo = el que tiene HOY Odoo (motor de precios, con el IVA de la compra) × unidades de la
+  // publicación. Regla de Diego (3/12/2026): «los valores que mandan son los que hoy tiene Odoo».
+  // Es el costo de reponer, el que importa para decidir el precio que viene; las ventas ya hechas
+  // siguen con el costo del lote que se estaba vendiendo (costoItem).
+  const cOdoo = c.pr ? r2(costoProd(c.pr) * (c.factor||1)) : 0;
+  const costo = cOdoo>0 ? cOdoo : null;
   const venta = +x.precio_venta || +x.precio || 0, ganar = x.precio_ganar!=null ? +x.precio_ganar : null, lista = +x.precio || venta;
   const env = p => p >= umbral ? (+x.envio_costo||0) : 0;
   const gan = (p, cg, p0) => costo==null || !cg ? null : p - cargoA(p, cg, p0) - env(p) - costo;
@@ -851,7 +856,7 @@ function pintarComp(cu){
   const th=(k,t,tip,n)=>`<th class="ord ${n?"n":""}" data-o="${k}" title="${esc(tip)} (tocá para ordenar)">${t}${o.k===k?(o.d<0?" ↓":" ↑"):""}</th>`;
   const kpi=(k,lb,v,sub,cl)=>`<div class="kpi" data-f="${k}"><div class="lb">${lb}</div><div class="vl ${cl||""}">${v}</div><div class="sub">${sub}</div></div>`;
   cu.innerHTML = `
-    <div class="nota"><b>Fase 1: sólo mira y recomienda, no cambia precios.</b> Foto de Mercado Libre de hace ${hace<1?"menos de un minuto":hace+" min"} (${new Date(C.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}); se toma sola cada 30 minutos. Costo = el de hoy en el Core; margen = ganancia sobre el precio, después de los cargos de ML y del envío gratis (desde ${money(umbral)}). Sólo publicaciones de catálogo: las demás no tienen competencia visible.<br>
+    <div class="nota"><b>Fase 1: sólo mira y recomienda, no cambia precios.</b> Foto de Mercado Libre de hace ${hace<1?"menos de un minuto":hace+" min"} (${new Date(C.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}); se toma sola cada 30 minutos. Costo = el de hoy en Odoo (motor de precios, con IVA); margen = ganancia sobre el precio, después de los cargos de ML y del envío gratis (desde ${money(umbral)}). Sólo publicaciones de catálogo: las demás no tienen competencia visible.<br>
       <b>Reglas:</b> general margen mínimo ${pctN(nn(gen.margen_min_pct)??10)}${nn(gen.descuento_max_pct)!=null?" · tope de descuento "+pctN(nn(gen.descuento_max_pct)):" · sin tope de descuento"}; ${nCat} por categoría y ${nPub} por publicación. Cada fila muestra la suya: tocá ✎ para cambiarla.
       <span style="display:inline-flex;gap:6px;margin-left:6px"><button class="btn" id="verReglas" style="padding:3px 10px;font-size:12px">Ver todas las reglas</button><button class="btn" id="fotoYa" style="padding:3px 10px;font-size:12px" title="Pide la foto a Mercado Libre ahora (tarda unos 15 segundos)">↻ Foto ahora</button></span></div>
     <div class="kpis" style="margin-bottom:16px">
@@ -868,7 +873,7 @@ function pintarComp(cu){
       <button class="btn" id="csvC" style="margin-left:auto">Descargar Excel</button>
     </div>
     <div class="card"><div class="tw"><table class="t comp">
-      <thead><tr>${th("titulo","Publicación","Título, estado contra la competencia y producto de Odoo")}${th("venta","Precio hoy","Lo que paga hoy el comprador",1)}${th("ganar","Para ganar","Precio al que ML pone primera a la publicación (price_to_win)",1)}<th class="n" title="Precio del que gana hoy y las ventajas que tiene">Gana hoy</th>${th("costo","Costo","Costo de hoy en el Core",1)}${th("mHoy","Margen hoy","Ganancia sobre el precio de hoy",1)}${th("mGanar","Margen al ganar","Ganancia sobre el precio para ganar",1)}${th("orden","Qué hacer","Recomendación y la regla que se aplicó")}</tr></thead>
+      <thead><tr>${th("titulo","Publicación","Título, estado contra la competencia y producto de Odoo")}${th("venta","Precio hoy","Lo que paga hoy el comprador",1)}${th("ganar","Para ganar","Precio al que ML pone primera a la publicación (price_to_win)",1)}<th class="n" title="Precio del que gana hoy y las ventajas que tiene">Gana hoy</th>${th("costo","Costo","Costo de hoy en Odoo (motor de precios, con IVA) por las unidades que trae la publicación",1)}${th("mHoy","Margen hoy","Ganancia sobre el precio de hoy",1)}${th("mGanar","Margen al ganar","Ganancia sobre el precio para ganar",1)}${th("orden","Qué hacer","Recomendación y la regla que se aplicó")}</tr></thead>
       <tbody>${L.length? L.map(filaComp).join("") : `<tr><td colspan="8" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
     </table></div></div>`;
   const qi=document.getElementById("qC"); qi.oninput=EYG.debounce(()=>{ ST.qC=qi.value; pintarComp(cu); const n=document.getElementById("qC"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
@@ -893,7 +898,7 @@ function filaComp(r){
     <td class="n">${money(r.venta)}${r.lista>r.venta+0.5?`<br><small style="color:var(--gris2)">lista ${money(r.lista)}</small>`:""}</td>
     <td class="n">${r.ganar!=null?money(r.ganar):"—"}${r.ganar!=null&&r.venta&&Math.abs(r.ganar-r.venta)>0.5?`<br><small style="color:var(--gris2)">${pctTxt(r.ganar-r.venta,r.venta)}</small>`:""}</td>
     <td class="n">${yo?"<b>EyG</b>":x.ganador_precio!=null?money(x.ganador_precio):"—"}${!yo&&(x.ganador_tiene||[]).length?`<br><small style="color:var(--gris2)">${esc(nomB((x.ganador_tiene||[]).filter(b=>b!=="shipping_collect")))}</small>`:""}</td>
-    <td class="n co">${r.costo!=null?money(r.costo):costoPill(r.c)}${r.c.revisar?`<br><span class="pill warn" title="${esc(r.c.sugPor)}">¿factor ${r.c.sug}?</span>`:""}</td>
+    <td class="n co">${r.costo!=null?money(r.costo):costoPill(r.c)}${r.c.revisar?`<br><span class="pill warn" title="${esc(r.c.sugPor)}">¿factor ${r.c.sug}?</span>`:""}${r.costo!=null&&r.c.unit>0&&Math.abs(r.c.unit-r.costo)>Math.max(1,r.costo*0.005)?`<br><small style="color:var(--gris2)" title="Lo que costó el lote que hoy está en stock">stock ${money(r.c.unit)}</small>`:""}</td>
     <td class="n ${r.gHoy<0?"neg":""}">${r.mHoy==null?"—":pctTxt(r.gHoy,r.venta)}</td>
     <td class="n ${r.gGanar<0?"neg":""}">${r.mGanar==null?"—":pctTxt(r.gGanar,r.ganar)}</td>
     <td class="rec"><span class="pill ${r.cls}">${esc(r.rec)}</span><div class="regla"><span title="Margen mínimo y tope de descuento que se aplicaron, y de dónde salen">${esc(textoRegla(r.RG))}</span> <button class="lap" data-regla="${esc(x.item_id)}" title="Cambiar la regla de esta publicación o de su categoría">✎</button></div></td></tr>`;
