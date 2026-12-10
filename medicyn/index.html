@@ -120,9 +120,19 @@ const num = n => (n == null || n === "") ? "" : Number(n).toLocaleString("es-AR"
 const norm = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const fecha = d => { if (!d) return ""; const [y, m, dd] = String(d).slice(0, 10).split("-"); return `${+dd}/${+m}/${y}`; };
 
+// Laboratorio sin variantes de escritura: "MONTPELLIER T/A" = "Montpellier", "BAGÓ" = "Bagó",
+// "Microsules Arg." = "MICROSULES ARG", "Laboratorios Bernabó" = "Bernabó".
+const LAB_RUIDO = new Set(["t/a", "arg", "argentina", "laboratorio", "laboratorios", "lab", "sa", "srl", "saic", "sacifi", "troquel", "anulado"]);
+const labKey = l => norm(l).split(".").join("").replace(/[^a-z0-9/]+/g, " ").split(" ").filter(w => w && !LAB_RUIDO.has(w)).join(" ");
+// El nombre a mostrar: el que no dice T/A ni troquel, no está todo en mayúsculas y es el más usado.
+const labFeo = n => /t\/a|troquel/i.test(n);
+const labNombre = nombres => Object.entries(nombres).sort((a, b) =>
+  (labFeo(a[0]) - labFeo(b[0])) || ((a[0] === a[0].toUpperCase()) - (b[0] === b[0].toUpperCase())) || (b[1] - a[1]))[0][0]
+  .replace(/\s*(T\/A|troquel anulado)\s*/ig, " ").trim();
+const F0 = () => ({q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", lab: ""});
 const S = {
   filas: [], fuente: "", vista: "afiliado", orden: {campo: "fila", dir: 1}, limite: 300,
-  f: {q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: ""},
+  f: F0(),
   pend: null
 };
 const HOY = new Date(new Date().toLocaleString("en-US", {timeZone: "America/Argentina/Buenos_Aires"}));
@@ -142,6 +152,7 @@ async function cargar() {
     r.stock = r.stock == null ? null : +r.stock;
     r.dias = diasHasta(r.hasta);
     r.disp = dispDe(r);
+    r.labk = r.lab ? labKey(r.lab) : "";
     r._b = norm([r.afiliado, r.nro, r.producto, r.nombre, r.droga, r.codigo, r.diagnostico, r.lab].join(" "));
     return r;
   });
@@ -175,6 +186,7 @@ function pasa(r, f) {
   if (f.q) { const ws = norm(f.q).split(/\s+/).filter(Boolean); if (!ws.every(w => r._b.includes(w))) return false; }
   if (f.diag && r.diagnostico !== f.diag) return false;
   if (f.hoja && String(r.hoja) !== f.hoja) return false;
+  if (f.lab && (f.lab === "-" ? !!r.labk : r.labk !== f.lab)) return false;
   if (f.cob) {
     if (f.cob === "100" && r.cobertura !== 100) return false;
     if (f.cob === "40" && r.cobertura !== 40) return false;
@@ -201,6 +213,18 @@ function cuenta(fn) { return S.filas.filter(fn).length; }
 function pintarShell() {
   const diags = {}; S.filas.forEach(r => { if (r.diagnostico) diags[r.diagnostico] = (diags[r.diagnostico] || 0) + 1; });
   const hojas = [...new Set(S.filas.map(r => r.hoja))].sort((a, b) => a - b);
+  // laboratorios del producto del Anexo: el nombre más usado de cada uno y cuántos productos distintos tiene
+  const labs = new Map();
+  S.filas.forEach(r => {
+    if (!r.labk) return;
+    if (!labs.has(r.labk)) labs.set(r.labk, {nombres: {}, prods: new Set()});
+    const x = labs.get(r.labk); x.nombres[r.lab] = (x.nombres[r.lab] || 0) + 1; x.prods.add(r.producto);
+  });
+  const labOpts = [...labs.entries()].map(([k2, x]) => [k2, labNombre(x.nombres), x.prods.size])
+    .sort((a, b) => norm(a[1]).localeCompare(norm(b[1])))
+    .map(([k2, n, c]) => [k2, `${n} (${c} producto${c === 1 ? "" : "s"})`]);
+  const sinLab = new Set(S.filas.filter(r => r.producto && !r.labk).map(r => r.producto)).size;
+  if (sinLab) labOpts.push(["-", `Sin laboratorio: producto sin vincular (${sinLab})`]);
   const afiliados = new Set(S.filas.map(r => r.nro || r.afiliado)).size;
   const prods = new Set(S.filas.filter(r => r.producto).map(r => r.producto));
   const pendientes = new Set(S.filas.filter(r => r.producto && r.vinculo !== "vinculado").map(r => r.producto)).size;
@@ -237,6 +261,7 @@ function pintarShell() {
   if (S.vista !== "vincular") {
     zf.innerHTML = `<div class="filtros">
       <input type="search" id="f-q" placeholder="Buscar afiliado, N° de afiliado, producto, droga, código…" value="${esc(f.q)}" class="${f.q ? "activo" : ""}">
+      <select id="f-lab" class="${f.lab ? "activo" : ""}">${opts(labOpts, f.lab, "Todos los laboratorios")}</select>
       <select id="f-diag" class="${f.diag ? "activo" : ""}">${opts(Object.keys(diags).sort().map(d => [d, `${d} (${diags[d]})`]), f.diag, "Todos los diagnósticos")}</select>
       <select id="f-cob" class="${f.cob ? "activo" : ""}">${opts([["100", "Cobertura 100%"], ["40", "Cobertura 40%"], ["revisar", "Cobertura a revisar (todas)"],
         ["est:NO COINCIDE CON LEYENDA", "· No coincide con la leyenda"], ["est:DUDA", "· Duda de lectura"], ["est:TACHADO", "· Tachados"],
@@ -256,18 +281,18 @@ function enganchar() {
   document.querySelectorAll("[data-vista]").forEach(b => b.onclick = () => { const qi = document.getElementById("f-q"); if (qi) S.f.q = qi.value; S.vista = b.dataset.vista; S.limite = 300; pintarShell(); });
   document.querySelectorAll("[data-kf]").forEach(b => b.onclick = () => {
     const nf = JSON.parse(b.dataset.kf || "{}");
-    S.f = {q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", ...nf};
+    S.f = {...F0(), ...nf};
     if (S.vista === "vincular") S.vista = "afiliado";
     S.limite = 300; pintarShell();
   });
   const q = document.getElementById("f-q");
   if (!q) return;
   q.oninput = EYG.debounce(() => { S.f.q = q.value; q.classList.toggle("activo", !!q.value); S.limite = 300; pintarZona(); }, 200);
-  ["diag", "cob", "disp", "vence", "vinc", "hoja"].forEach(k2 => {
+  ["lab", "diag", "cob", "disp", "vence", "vinc", "hoja"].forEach(k2 => {
     const el = document.getElementById("f-" + k2);
     el.onchange = () => { S.f[k2] = el.value; el.classList.toggle("activo", !!el.value); S.limite = 300; pintarZona(); };
   });
-  document.getElementById("f-lim").onclick = () => { S.f = {q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: ""}; S.limite = 300; pintarShell(); };
+  document.getElementById("f-lim").onclick = () => { S.f = F0(); S.limite = 300; pintarShell(); };
 }
 
 function pintarZona() {
@@ -377,7 +402,7 @@ function pintarProductos() {
   });
   const z = document.getElementById("zona");
   z.innerHTML = `
-    <div class="resumen"><span><b>${num(lista.filter(r => r.producto).length)}</b> productos${lista.some(r => !r.producto) ? ` (+ ${num(lista.find(r => !r.producto).renglones)} renglones sin producto escrito en el Anexo)` : ""} · ${num(lista.filter(r => r.disp === "stock").length)} con stock · ${num(lista.filter(r => r.disp === "reemplazo").length)} sin stock con equivalente exacto · ${num(lista.filter(r => r.disp === "falta" || r.disp === "verificar").length)} sin stock ni equivalente exacto</span>
+    <div class="resumen"><span><b>${num(lista.filter(r => r.producto).length)}</b> productos${lista.some(r => !r.producto) ? ` (+ ${num(lista.find(r => !r.producto).renglones)} renglones sin producto escrito en el Anexo)` : ""} · <b>${num(lista.reduce((t, r) => t + (r.producto ? r.dosis_total : 0), 0))}</b> unid./mes · ${num(lista.filter(r => r.disp === "stock").length)} con stock · ${num(lista.filter(r => r.disp === "reemplazo").length)} sin stock con equivalente exacto · ${num(lista.filter(r => r.disp === "falta" || r.disp === "verificar").length)} sin stock ni equivalente exacto</span>
       <button class="btn-sec" id="exp">Descargar lo filtrado (CSV)</button></div>
     <div class="tabla-wrap">${lista.length ? `<table class="t"><thead><tr>
       ${th("producto", "Producto")}${th("droga", "Droga (AlfaBeta)")}${th("renglones", "Renglones", "num angosto")}${th("afiliados", "Afiliados", "num angosto")}
