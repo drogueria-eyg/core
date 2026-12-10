@@ -194,8 +194,8 @@
              IIBB de la factura de ML: cuenta no inscripta, no se recuperan
              (Vendra v139, 9/12/2026). Los cupones propios van en Cargos.
    Cada venta: Precio − comisión − costo fijo − cuotas − envío − retenciones
-             − otros = Neto que deposita ML (+ reintegro Flex, que ML paga
-             aparte) − Costo = Te queda. Verificado 17/11 en las 86 ventas
+             − otros = Neto que deposita ML − Costo = Te queda (el reintegro
+             Flex se muestra aparte y no se suma, igual que Vendra). Verificado 17/11 en las 86 ventas
              liquidadas: el neto de Vendra cierra exacto con esa resta.
    ============================================================ */
 const esc = EYG.esc;
@@ -451,7 +451,8 @@ function ventasCalc(){
     for(const it of (v.items||[])){ const k=costoVenta(v, it); costo+=k.total; sinCosto+=k.falta; }
     const liq = v.exacto && v.neto!=null;
     const cargos = r2((+v.comision||0)+(+v.costo_fijo||0)+(+v.cuotas||0)+(+v.envio||0)+(+v.retencion||0)+(+v.cheque||0)+(+v.cobro_mp||0)+(+v.cupon_vend||0)+(+v.otros||0));
-    const recibe = liq ? r2((+v.neto||0)+(+v.reintegro_flex||0)) : null;
+    /* Reintegro Flex: informativo, NO se suma (10/12/2026, igual que Vendra: con esa plata se paga la entrega). */
+    const recibe = liq ? r2(+v.neto||0) : null;
     const ganancia = liq ? r2(recibe-costo) : null;
     return Object.assign({}, v, {costo:r2(costo), sinCosto, liq, cargos, recibe, ganancia,
       titulo:(v.items||[]).map(i=>i.t).join(" + "), unidades:+v.unidades||0});
@@ -547,8 +548,8 @@ function baseResumen(){
   const cd = g.cargosDesglose||{};
   const aparte = r2(+cd.facturaAparte||0), full = r2(+g.fullCosto||0);
   const d = { comision:s(liq,"comision"), costoFijo:s(liq,"costo_fijo"), cuotas:s(liq,"cuotas"), envios:s(liq,"envio"), cobroMP:s(liq,"cobro_mp"), cheque:s(liq,"cheque"), cupones:s(liq,"cupon_vend"), otros:s(liq,"otros"), reintegro:s(liq,"reintegro_flex") };
-  const cargosVentas = r2(ventas - recibe - ret);   // lo que se quedó ML de cada venta, neto del reintegro Flex
-  d.descuadre = r2(cargosVentas - (d.comision+d.costoFijo+d.cuotas+d.envios+d.cobroMP+d.cheque+d.cupones+d.otros-d.reintegro));
+  const cargosVentas = r2(ventas - recibe - ret);   // lo que se quedó ML de cada venta (el reintegro Flex no entra: es informativo)
+  d.descuadre = r2(cargosVentas - (d.comision+d.costoFijo+d.cuotas+d.envios+d.cobroMP+d.cheque+d.cupones+d.otros));
   /* Publicidad = sólo la de ML (Product Ads, Display). Los cupones que pone EyG ya están descontados del
      neto de cada venta (Cargos → «Cupones que pone EyG»): sumarlos acá los restaba dos veces (10/12/2026). */
   const publi = r2(+g.publicidad||0);
@@ -564,6 +565,43 @@ function baseResumen(){
     gan: r2(quedaVentas - aparte - full - publi - impPeriodo),
     unidades: liq.reduce((a,v)=>a+(+v.unidades||0),0), pendMonto: s(pend,"precio"),
     sinU: liq.reduce((a,v)=>a+(v.sinCosto||0),0), todasMonto: s(VC,"precio"), todas: VC.length };
+}
+/* CUADRE CON VENDRA (10/12/2026, Diego: «debe tomar datos fieles de Vendra y explicar cualquier diferencia acá»).
+   Vendra (ml-ganancias) es la cuenta del período; el Core arma la misma cuenta venta por venta con las ventas YA
+   LIQUIDADAS. Concepto por concepto: Vendra, Core, diferencia y por qué. Lo que no tiene explicación queda en rojo. */
+function cuadreVendra(B, g){
+  if(!g || g.facturacion==null) return "";
+  const P = B.pend, sp = k => r2(P.reduce((a,v)=>a+(+v[k]||0),0));
+  const V = { ventas:r2(+g.facturacion||0), cargos:r2((+g.cargosML||0)+(+g.fullCosto||0)+(+g.cuponesVendedor||0)), publi:r2(+g.publicidad||0), imp:r2(+g.impuestos||0), costo:r2(+g.costoBruto||0) };
+  V.gan = g.gananciaNeta!=null ? r2(+g.gananciaNeta) : r2(V.ventas-V.cargos-V.publi-V.imp-V.costo);
+  const C = { ventas:B.ventas, cargos:B.cargos, publi:B.publi, imp:B.imp, costo:B.costo, gan:B.gan };
+  const nP = P.length, txtP = nP ? `${nP} venta${nP===1?"":"s"} sin liquidar` : "";
+  // lo que explican las ventas sin liquidar (Vendra ya las cuenta; el Core espera a que ML las liquide)
+  const E = { ventas:-sp("precio"), cargos:-r2(sp("cargos")-sp("retencion")), publi:0, imp:-sp("retencion"), costo:-sp("costo") };
+  E.gan = r2(E.ventas - E.cargos - E.publi - E.imp - E.costo);
+  const pista = { ventas:"el detalle de ventas está atrasado: tocá ↻ Actualizar", cargos:"cargos que Vendra cuenta y no están en el detalle de las ventas", publi:"publicidad distinta: avisá a sistemas", imp:"impuestos distintos: avisá a sistemas", costo:"el costo con fecha que el Core le manda a Vendra (cada 30 min) todavía no llegó, o hay publicaciones sin producto de Odoo" };
+  const filas = [["ventas","Ventas"],["cargos","Cargos de ML (incl. Full y cupones propios)"],["publi","Publicidad"],["imp","Impuestos"],["costo","Costo"],["gan","Ganancia"]];
+  let sinExpl = 0;
+  const tr = filas.map(([k,lb])=>{
+    const dif = r2(C[k]-V[k]), exp = r2(E[k]), resto = r2(dif-exp);
+    const ok = Math.abs(resto) < 1;
+    if(!ok && k!=="gan") sinExpl++;
+    let por = "";
+    if(Math.abs(dif) < 1) por = `<span style="color:var(--ok,#0a7)">igual</span>`;
+    else {
+      const ps = [];
+      if(Math.abs(exp) >= 1) ps.push(`${money(exp)} por ${txtP} (Vendra ya las cuenta; acá entran cuando ML las liquida)`);
+      if(!ok) ps.push(k==="gan" ? `<span class="neg">${money(resto)} por lo de arriba sin explicar</span>` : `<span class="neg">${money(resto)} sin explicar: ${pista[k]}</span>`);
+      por = ps.join(" · ");
+    }
+    return `<tr${k==="gan"?' style="font-weight:700"':""}><td>${lb}</td><td class="n">${money(V[k])}</td><td class="n">${money(C[k])}</td><td class="n ${Math.abs(dif)>=1?"neg":""}">${Math.abs(dif)<1?"—":money(dif)}</td><td style="font-size:12px">${por}</td></tr>`;
+  }).join("");
+  const todoIgual = filas.every(([k])=>Math.abs(C[k]-V[k])<1);
+  const cab = todoIgual ? `<p style="margin:0 0 8px"><b style="color:var(--ok,#0a7)">✔ Igual a Vendra al centavo</b> en ventas, cargos, publicidad, impuestos, costo y ganancia.</p>`
+    : sinExpl ? `<p style="margin:0 0 8px" class="neg"><b>Hay diferencias sin explicar con Vendra.</b></p>`
+    : `<p style="margin:0 0 8px">Todas las diferencias con Vendra tienen explicación.</p>`;
+  return `${cab}<div class="tw"><table class="t"><thead><tr><th>Concepto</th><th class="n" title="La cuenta de Vendra para el período (ml-ganancias)">Vendra</th><th class="n" title="La cuenta de esta pantalla: ventas ya liquidadas, una por una">Core</th><th class="n" title="Core − Vendra">Diferencia</th><th>Por qué</th></tr></thead><tbody>${tr}</tbody></table></div>
+    <p style="font-size:12px;color:var(--gris);margin-top:8px">Vendra es la fuente de las ventas, los cargos, la publicidad y los impuestos; el costo con fecha (lote de Odoo × factor, con IVA) se lo manda el Core, así que también tiene que coincidir. El reintegro Flex no se suma en ninguno de los dos.</p>`;
 }
 /* Lo que hay entre «Te queda» de las ventas y la ganancia del Resumen (para el pie de Ventas y Publicaciones). */
 function puenteResumen(){
@@ -581,7 +619,7 @@ function pintarResumen(cu, R){
   cu.innerHTML = `${avisoPubs()}
     ${difVendra ? `<div class="nota aviso"><b>${D.actualizando?"Actualizando el detalle de ventas…":"El detalle de ventas no coincide con Mercado Libre."}</b> Mercado Libre informa ${g.ventas||0} ventas por ${money(g.facturacion)} y el detalle trae ${B.todas} por ${money(B.todasMonto)}.${D.actualizando?" Vendra lo está releyendo: la pantalla se actualiza sola en unos segundos.":" Tocá ↻ Actualizar."} Los números de abajo son de las ventas del detalle.</div>` : ""}
     ${B.pend.length ? `<div class="nota">${B.pend.length} venta${B.pend.length===1?"":"s"} por ${money(B.pendMonto)} todavía sin liquidar por Mercado Libre: quedan fuera de la cuenta hasta que se liquiden.</div>` : ""}
-    ${g.periodOpen ? `<div class="nota">Mes en curso: Mercado Libre cobra las <b>percepciones</b> en cada factura (la grande, la de IVA, en la del 5 de cada mes), así que <b>Impuestos</b> puede subir hasta el cierre.</div>`:""}
+    ${(+g.percepNoRecupEst) ? `<div class="nota">Las <b>percepciones</b> de los días que Mercado Libre todavía no facturó (${money(g.percepNoRecupEst)}) son <b>estimadas</b> por Vendra con la tasa de la última factura; cuando llega la factura se reemplazan por las reales.</div>`:""}
     <div class="resTop">
       ${tarjetaMargen({ventas,cargos,publi,imp,costo,gan})}
       <div class="kpis6">
@@ -593,6 +631,8 @@ function pintarResumen(cu, R){
         ${kp("ticket","Ticket promedio",(B.liq.length? ventas/B.liq.length : 0),`${money(B.unidades? ventas/B.unidades : 0)} por unidad vendida`,"Lo vendido dividido la cantidad de ventas del período (y por unidad). Tocá para ver cada venta.")}
       </div>
     </div>
+    <h2 class="sec">Cuadre con Vendra <span class="ayuda">concepto por concepto, con el porqué de cada diferencia</span></h2>
+    <div class="card pad">${cuadreVendra(B, g)}</div>
     <h2 class="sec">Ventas por día <span class="ayuda">${esc(R.label)} · pasá el mouse por cada barra</span></h2>
     <div class="card pad">${grafico(g.series||[])}</div>
     <h2 class="sec">Qué publicaciones dejan más <span class="ayuda">tocá una para verla en Publicaciones</span></h2>
@@ -602,9 +642,9 @@ function pintarResumen(cu, R){
     if(k==="ventas" || k==="ticket"){ ST.tab="ventas"; pintar(); return; }
     if(k==="costo"){ ST.tab="pubs"; ST.ordP={k:"costo",d:-1}; pintar(); return; }
     if(k==="ganancia") return ventana("La cuenta del período", cascada({ventas,cargos,publi,imp,costo,gan}, g));
-    if(k==="cargos"){ const d=B.d; return ventana("Cargos de Mercado Libre", detalleObj({"Comisión de venta":d.comision,"Costo fijo por unidad":d.costoFijo,"Costo por ofrecer cuotas":d.cuotas,"Envíos a nuestro cargo":d.envios,"Reintegro de envíos Flex (a favor)":-d.reintegro,"Cobro de Mercado Pago":d.cobroMP,"Cheque / otros medios":d.cheque,"Cupones que pone EyG":d.cupones,"Otros":d.otros,"Diferencia sin explicar":d.descuadre,"Cargos que ML factura aparte (del período)":B.aparte,"Costo de Full (del período)":B.full}, cargos, "Total cargos") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">Sale de lo que descontó Mercado Pago en cada venta liquidada (las mismas de la pestaña Ventas). Las retenciones van en Impuestos.</p>`); }
+    if(k==="cargos"){ const d=B.d; return ventana("Cargos de Mercado Libre", detalleObj({"Comisión de venta":d.comision,"Costo fijo por unidad":d.costoFijo,"Costo por ofrecer cuotas":d.cuotas,"Envíos a nuestro cargo":d.envios,"Cobro de Mercado Pago":d.cobroMP,"Cheque / otros medios":d.cheque,"Cupones que pone EyG":d.cupones,"Otros":d.otros,"Diferencia sin explicar":d.descuadre,"Cargos que ML factura aparte (del período)":B.aparte,"Costo de Full (del período)":B.full}, cargos, "Total cargos") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">Sale de lo que descontó Mercado Pago en cada venta liquidada (las mismas de la pestaña Ventas). Las retenciones van en Impuestos.${d.reintegro?` El reintegro Flex (${money(d.reintegro)} a favor) no se suma: con esa plata se paga la entrega (mismo criterio que Vendra).`:""}</p>`); }
     if(k==="publi") return ventana("Publicidad", detalleObj(Object.assign({}, g.publicidadDesglose||{}), publi, "Total publicidad") + ((+g.cuponesVendedor)?`<p style="font-size:12px;color:var(--gris);margin-top:10px">Los cupones que pone EyG (${money(g.cuponesVendedor)}) no van acá: Mercado Pago ya los descontó de cada venta y están en Cargos de ML.</p>`:""));
-    if(k==="imp") return ventana("Impuestos", detalleObj({"Retenciones de Mercado Pago al cobrar (en cada venta)":ret,"Percepción de IVA (factura de ML)":B.percIVA,"Percepciones de Ingresos Brutos (factura de ML)":B.percIIBB,"Otros":r2(B.impPeriodo-B.percIVA-B.percIIBB)}, imp, "Total que se resta") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">La cuenta no está inscripta en IVA ni tiene alícuota de Ingresos Brutos cargada: lo que retienen y perciben no se puede descontar en ninguna declaración, así que es costo. Las percepciones van el día de la factura de ML (la de IVA, RG 5319, cae el 5 de cada mes). Mismo cálculo que Vendra.</p>`);
+    if(k==="imp") return ventana("Impuestos", detalleObj({"Retenciones de Mercado Pago al cobrar (en cada venta)":ret,"Percepción de IVA (factura de ML)":B.percIVA,"Percepciones de Ingresos Brutos (factura de ML)":B.percIIBB,"Otros":r2(B.impPeriodo-B.percIVA-B.percIIBB)}, imp, "Total que se resta") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">La cuenta no está inscripta en IVA ni tiene alícuota de Ingresos Brutos cargada: lo que retienen y perciben no se puede descontar en ninguna declaración, así que es costo. Vendra reparte cada percepción entre los días de venta del período que cubre su factura (la de IVA, RG 5319, es el 8 % de cada venta).${(+g.percepNoRecupEst)?` Incluye <b>${money(g.percepNoRecupEst)} estimados</b> para los días que todavía no facturó ML${g.percepEstTasa?` (al ${String(g.percepEstTasa.iva).replace(".",",")} % de IVA y ${String(g.percepEstTasa.iibb).replace(".",",")} % de IIBB de lo vendido, como en la última factura cerrada)`:""}: cuando ML emite la factura se reemplazan por las reales.`:""} Mismo cálculo que Vendra.</p>`);
   });
   cu.querySelectorAll("[data-pub]").forEach(el=>el.onclick=()=>{ ST.tab="pubs"; ST.abiertaP=el.dataset.pub; pintar(); });
 }
@@ -647,7 +687,7 @@ function topPubs(){
   if(D.pubs===null) return `<div class="cargando">Esperando las publicaciones…</div>`;
   const L = pubsCalc(ventasCalc()).filter(x=>x.ventas>0).sort((a,b)=>b.ganancia-a.ganancia);
   if(!L.length) return `<div class="vacio">Sin ventas en el período.</div>`;
-  return `<div class="tw"><table class="t"><thead><tr><th title="La publicación de Mercado Libre">Publicación</th><th class="n" title="Unidades vendidas en el período">Unid.</th><th class="n" title="Lo que pagaron los compradores">Vendido</th><th class="n" title="Lo que deposita ML (neto + reintegro Flex) menos el costo del motor. Sólo ventas ya liquidadas.">Ganancia</th><th class="n" title="Ganancia sobre lo vendido">Margen</th></tr></thead><tbody>
+  return `<div class="tw"><table class="t"><thead><tr><th title="La publicación de Mercado Libre">Publicación</th><th class="n" title="Unidades vendidas en el período">Unid.</th><th class="n" title="Lo que pagaron los compradores">Vendido</th><th class="n" title="Lo que deposita ML menos el costo del lote vendido. Sólo ventas ya liquidadas.">Ganancia</th><th class="n" title="Ganancia sobre lo vendido">Margen</th></tr></thead><tbody>
     ${L.map(x=>`<tr class="fila" data-pub="${esc(x.id)}"><td class="tit">${esc(x.titulo)}</td><td class="n">${x.unidades}</td><td class="n">${money(x.precio)}</td><td class="n ${x.ganancia<0?"neg":""}">${x.sinCosto?costoPill(x.c)+" ":""}${x.c.revisar?`<span class="pill warn" title="El título dice ${x.c.sug} por publicación: si Odoo lleva el costo por unidad, falta el factor">¿factor ${x.c.sug}?</span> `:""}${money(x.ganancia)}</td><td class="n">${x.margen==null?"—":pctTxt(x.ganancia,x.precio)}</td></tr>`).join("")}
   </tbody></table></div>`;
 }
@@ -661,7 +701,7 @@ function cascada(c, g){
     ${fila("− Costo (motor de precios)",-c.costo,"menos","Unidades × costo del motor")}
     ${fila("= Ganancia",c.gan,"tot","Lo que queda")}
   </div>
-  <p style="font-size:12px;color:var(--gris);margin-top:14px;line-height:1.55">Ventas, cargos, publicidad e impuestos son los de Vendra (los mismos que ve ML, al centavo). El costo lo pone esta pantalla con el motor de precios de Odoo, no con los costos cargados en Vendra.${(+g.ventasCuponML)?` Incluye ${money(g.ventasCuponML)} de ventas con cupón de ML (lo pone ML, lo cobramos igual).`:""}</p>`;
+  <p style="font-size:12px;color:var(--gris);margin-top:14px;line-height:1.55">Ventas, cargos, publicidad e impuestos son los de Vendra (los mismos que ve ML, al centavo). El costo es el del lote de Odoo que regía el día de la venta; el Core se lo manda a Vendra con su fecha, así que Vendra usa el mismo. En el Resumen está el cuadre con Vendra concepto por concepto.${(+g.ventasCuponML)?` Incluye ${money(g.ventasCuponML)} de ventas con cupón de ML (lo pone ML, lo cobramos igual).`:""}</p>`;
 }
 function detalleObj(obj, total, totLabel){
   const filas=[];
@@ -696,7 +736,7 @@ function pintarVentas(cu, R){
       <button class="btn" id="csvV" style="margin-left:auto" title="Baja TODAS las ventas filtradas con su desglose completo, para abrir en Excel">Descargar Excel</button>
     </div>
     <div class="card"><div class="tw"><table class="t">
-      <thead><tr>${th("fecha","Fecha","Fecha y hora de la venta (Argentina)")}${th("titulo","Venta","Qué se vendió. Una fila = una compra completa (si el comprador llevó varias cosas juntas, van en la misma fila)")}${th("unidades","Unid.","Unidades de la venta",1)}${th("precio","Precio","Lo que pagó el comprador",1)}${th("cargos","Descuentos ML","Todo lo que descontó Mercado Libre / Mercado Pago: comisión, costo fijo, cuotas, envío, retenciones",1)}${th("recibe","Recibimos","Lo que deposita Mercado Pago (+ reintegro Flex si corresponde)",1)}${th("costo","Costo","Unidades × costo del motor de precios",1)}${th("ganancia","Te queda","Recibimos − Costo",1)}</tr></thead>
+      <thead><tr>${th("fecha","Fecha","Fecha y hora de la venta (Argentina)")}${th("titulo","Venta","Qué se vendió. Una fila = una compra completa (si el comprador llevó varias cosas juntas, van en la misma fila)")}${th("unidades","Unid.","Unidades de la venta",1)}${th("precio","Precio","Lo que pagó el comprador",1)}${th("cargos","Descuentos ML","Todo lo que descontó Mercado Libre / Mercado Pago: comisión, costo fijo, cuotas, envío, retenciones",1)}${th("recibe","Recibimos","Lo que deposita Mercado Pago (el reintegro Flex no se suma)",1)}${th("costo","Costo","Unidades × costo del motor de precios",1)}${th("ganancia","Te queda","Recibimos − Costo",1)}</tr></thead>
       <tbody>${L.length? L.map(v=>filaVenta(v)).join("") : `<tr><td colspan="8" class="vacio">No hay ventas con ese filtro.</td></tr>`}</tbody>
       ${L.length?`<tfoot><tr><td colspan="3">${L.length} ventas</td><td class="n">${money(T.precio)}</td><td class="n" title="Sólo ventas liquidadas">${money(-T.cargos)}</td><td class="n">${money(T.recibe)}</td><td class="n">${money(-T.costo)}</td><td class="n ${T.gan<0?"neg":""}">${money(T.gan)}</td></tr></tfoot>`:""}
     </table></div></div>
@@ -735,9 +775,9 @@ function detalleVenta(v){
     ${L("− Cupón que pusimos nosotros",-v.cupon_vend)}
     ${L("− Otros cargos de Mercado Pago",-otros)}
     <div class="tot">= Neto que deposita Mercado Pago</div><div class="m tot">${money(v.neto)}</div>
-    ${L("+ Reintegro Flex (ML lo paga aparte)",v.reintegro_flex,"Lo que ML devuelve por hacer la entrega con Flex")}
     <div>− Costo (motor de precios)</div><div class="m">${money(-v.costo)}</div>
     <div class="tot">= Te queda</div><div class="m tot ${v.ganancia<0?"neg":""}">${money(v.ganancia)} <small style="color:var(--gris2)">(${pctTxt(v.ganancia,v.precio)})</small></div>
+    ${(+v.reintegro_flex)?`<div style="color:var(--gris)" title="Lo que ML devuelve por entregar con Flex. No se suma: con eso se paga la entrega (igual que Vendra)">Reintegro Flex (aparte, no se suma)</div><div class="m" style="color:var(--gris)">${money(v.reintegro_flex)}</div>`:""}
   </div>
   <p style="font-size:12px;color:var(--gris);margin-top:10px">Orden${(v.order_ids||[]).length>1?"es":""} de ML: ${(v.order_ids||[]).map(esc).join(", ")}${v.envio_comprador?` · el comprador pagó ${money(v.envio_comprador)} de envío`:""}</p>`;
 }
