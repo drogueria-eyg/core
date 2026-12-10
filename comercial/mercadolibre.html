@@ -190,6 +190,9 @@
    Resumen:  Ventas − Cargos de ML − Publicidad − Impuestos − Costo = Ganancia.
              Ventas, cargos, publicidad e impuestos son los de Vendra; el
              costo lo calcula esta pantalla con el motor.
+             Impuestos = retenciones (en cada venta) + percepciones de IVA e
+             IIBB de la factura de ML: cuenta no inscripta, no se recuperan
+             (Vendra v139, 9/12/2026). Los cupones propios van en Cargos.
    Cada venta: Precio − comisión − costo fijo − cuotas − envío − retenciones
              − otros = Neto que deposita ML (+ reintegro Flex, que ML paga
              aparte) − Costo = Te queda. Verificado 17/11 en las 86 ventas
@@ -546,11 +549,18 @@ function baseResumen(){
   const d = { comision:s(liq,"comision"), costoFijo:s(liq,"costo_fijo"), cuotas:s(liq,"cuotas"), envios:s(liq,"envio"), cobroMP:s(liq,"cobro_mp"), cheque:s(liq,"cheque"), cupones:s(liq,"cupon_vend"), otros:s(liq,"otros"), reintegro:s(liq,"reintegro_flex") };
   const cargosVentas = r2(ventas - recibe - ret);   // lo que se quedó ML de cada venta, neto del reintegro Flex
   d.descuadre = r2(cargosVentas - (d.comision+d.costoFijo+d.cuotas+d.envios+d.cobroMP+d.cheque+d.cupones+d.otros-d.reintegro));
-  const publi = r2((+g.publicidad||0)+(+g.cuponesVendedor||0));
-  const impPeriodo = r2(+g.impuestos||0);
+  /* Publicidad = sólo la de ML (Product Ads, Display). Los cupones que pone EyG ya están descontados del
+     neto de cada venta (Cargos → «Cupones que pone EyG»): sumarlos acá los restaba dos veces (10/12/2026). */
+  const publi = r2(+g.publicidad||0);
+  /* Impuestos del período. Desde el 9/12/2026 Vendra (ml-ganancias v139) resta lo que una cuenta NO inscripta
+     no recupera: percepción de IVA + percepciones de IIBB + retenciones de IIBB, todo dentro de «impuestos».
+     Las retenciones ya están restadas venta por venta (ret): se sacan de acá para no contarlas dos veces. */
+  const retEnImp = (g.percepNoRecup!=null && g.absorbeIIBB) ? r2(+g.retencionIIBB||0) : 0;
+  const impPeriodo = r2((+g.impuestos||0) - retEnImp);
+  const percIVA = r2(+g.percepNoRecupIVA||0), percIIBB = r2((+g.percepNoRecupIIBB||0) - retEnImp);
   const quedaVentas = r2(recibe - costoV);          // el total de «Te queda» en Ventas y de Ganancia en Publicaciones
   return { VC, liq, pend, ventas, recibe, costo:costoV, ret, d, aparte, full, cargosVentas,
-    cargos: r2(cargosVentas + aparte + full), publi, imp: r2(ret + impPeriodo), impPeriodo, quedaVentas,
+    cargos: r2(cargosVentas + aparte + full), publi, imp: r2(ret + impPeriodo), impPeriodo, percIVA, percIIBB, quedaVentas,
     gan: r2(quedaVentas - aparte - full - publi - impPeriodo),
     unidades: liq.reduce((a,v)=>a+(+v.unidades||0),0), pendMonto: s(pend,"precio"),
     sinU: liq.reduce((a,v)=>a+(v.sinCosto||0),0), todasMonto: s(VC,"precio"), todas: VC.length };
@@ -558,7 +568,7 @@ function baseResumen(){
 /* Lo que hay entre «Te queda» de las ventas y la ganancia del Resumen (para el pie de Ventas y Publicaciones). */
 function puenteResumen(){
   const B = baseResumen(); if(!B.liq.length) return "";
-  const partes = [["publicidad",B.publi],["cargos que ML factura aparte",B.aparte],["Full",B.full],["impuestos del período",B.impPeriodo]].filter(p=>Math.abs(p[1])>=0.5);
+  const partes = [["publicidad",B.publi],["cargos que ML factura aparte",B.aparte],["Full",B.full],["percepciones",B.impPeriodo]].filter(p=>Math.abs(p[1])>=0.5);
   return `<p style="font-size:12px;color:var(--gris);margin-top:6px">Ganancia del Resumen: ${money(B.quedaVentas)} de las ventas liquidadas${partes.map(p=>" − "+p[0]+" "+money(p[1])).join("")} = <b>${money(B.gan)}</b> (${pctTxt(B.gan,B.ventas)} de lo vendido). La publicidad y esos cargos son del período, no de una venta.</p>`;
 }
 function pintarResumen(cu, R){
@@ -571,14 +581,14 @@ function pintarResumen(cu, R){
   cu.innerHTML = `${avisoPubs()}
     ${difVendra ? `<div class="nota aviso"><b>${D.actualizando?"Actualizando el detalle de ventas…":"El detalle de ventas no coincide con Mercado Libre."}</b> Mercado Libre informa ${g.ventas||0} ventas por ${money(g.facturacion)} y el detalle trae ${B.todas} por ${money(B.todasMonto)}.${D.actualizando?" Vendra lo está releyendo: la pantalla se actualiza sola en unos segundos.":" Tocá ↻ Actualizar."} Los números de abajo son de las ventas del detalle.</div>` : ""}
     ${B.pend.length ? `<div class="nota">${B.pend.length} venta${B.pend.length===1?"":"s"} por ${money(B.pendMonto)} todavía sin liquidar por Mercado Libre: quedan fuera de la cuenta hasta que se liquiden.</div>` : ""}
-    ${g.periodOpen && !(+g.percepciones) ? `<div class="nota">Mes en curso: Mercado Libre liquida las <b>percepciones</b> durante el mes, así que <b>Impuestos</b> puede subir hasta el cierre.</div>`:""}
+    ${g.periodOpen ? `<div class="nota">Mes en curso: Mercado Libre cobra las <b>percepciones</b> en cada factura (la grande, la de IVA, en la del 5 de cada mes), así que <b>Impuestos</b> puede subir hasta el cierre.</div>`:""}
     <div class="resTop">
       ${tarjetaMargen({ventas,cargos,publi,imp,costo,gan})}
       <div class="kpis6">
         ${kp("ventas","Ventas",ventas,`${B.liq.length} ventas liquidadas · ${B.unidades} unidades`,"Lo que pagaron los compradores en las ventas ya liquidadas del período (las mismas de la pestaña Ventas). Tocá para ver cada venta.")}
         ${kp("cargos","Cargos de ML",-cargos,pctTxt(cargos,ventas)+" de lo vendido","Comisión, costo fijo por unidad, cuotas, envíos y demás cargos que factura Mercado Libre (sin la publicidad). Tocá para el detalle.")}
-        ${kp("publi","Publicidad",-publi,pctTxt(publi,ventas)+" de lo vendido","Product Ads + Display que factura ML, más los cupones que ponemos nosotros. Tocá para el detalle.")}
-        ${kp("imp","Impuestos",-imp,`retenciones al cobrar${(+g.percepciones)?` · percep. ${money(g.percepciones)} aparte`:""}`,"Las retenciones que Mercado Pago descuenta al cobrar cada venta. Las PERCEPCIONES que ML factura aparte se muestran pero NO se restan (criterio de Vendra: son pagos a cuenta de impuestos). La cuenta no está inscripta en IVA: no hay IVA a pagar ni crédito. Tocá para el detalle.")}
+        ${kp("publi","Publicidad",-publi,pctTxt(publi,ventas)+" de lo vendido","Product Ads + Display que factura ML. Los cupones que ponemos nosotros van en Cargos de ML (Mercado Pago los descuenta de cada venta). Tocá para el detalle.")}
+        ${kp("imp","Impuestos",-imp,`retenciones ${money(ret)} · percepciones ${money(B.impPeriodo)}`,"Las retenciones que Mercado Pago descuenta al cobrar cada venta y las PERCEPCIONES de IVA e Ingresos Brutos que ML cobra en su factura. La cuenta no está inscripta: no las puede descontar en ninguna declaración, así que son costo (mismo criterio que Vendra desde el 9/12/2026). Tocá para el detalle.")}
         ${kp("costo","Costo",-costo,sinCostoTxt,"Cada unidad vendida × el costo del motor de precios QUE REGÍA EL DÍA DE LA VENTA (costo 3 fuentes + el IVA que se pagó en la compra: la cuenta no está inscripta y no lo recupera). Si el costo cambia, vale desde ese momento: no se recalcula lo vendido antes. Tocá para verlo por publicación.")}
         ${kp("ticket","Ticket promedio",(B.liq.length? ventas/B.liq.length : 0),`${money(B.unidades? ventas/B.unidades : 0)} por unidad vendida`,"Lo vendido dividido la cantidad de ventas del período (y por unidad). Tocá para ver cada venta.")}
       </div>
@@ -593,8 +603,8 @@ function pintarResumen(cu, R){
     if(k==="costo"){ ST.tab="pubs"; ST.ordP={k:"costo",d:-1}; pintar(); return; }
     if(k==="ganancia") return ventana("La cuenta del período", cascada({ventas,cargos,publi,imp,costo,gan}, g));
     if(k==="cargos"){ const d=B.d; return ventana("Cargos de Mercado Libre", detalleObj({"Comisión de venta":d.comision,"Costo fijo por unidad":d.costoFijo,"Costo por ofrecer cuotas":d.cuotas,"Envíos a nuestro cargo":d.envios,"Reintegro de envíos Flex (a favor)":-d.reintegro,"Cobro de Mercado Pago":d.cobroMP,"Cheque / otros medios":d.cheque,"Cupones que pone EyG":d.cupones,"Otros":d.otros,"Diferencia sin explicar":d.descuadre,"Cargos que ML factura aparte (del período)":B.aparte,"Costo de Full (del período)":B.full}, cargos, "Total cargos") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">Sale de lo que descontó Mercado Pago en cada venta liquidada (las mismas de la pestaña Ventas). Las retenciones van en Impuestos.</p>`); }
-    if(k==="publi") return ventana("Publicidad", detalleObj(Object.assign({}, g.publicidadDesglose||{}, {"Cupones que ponemos nosotros": g.cuponesVendedor||0}), publi, "Total publicidad"));
-    if(k==="imp") return ventana("Impuestos", detalleObj({"Retenciones de Mercado Pago al cobrar":ret,"IVA / Ingresos Brutos a pagar":B.impPeriodo}, imp, "Total que se resta") + ((+g.percepciones)?`<h3 style="font-size:14px;margin:18px 0 8px">Aparte, sin restar</h3>${detalleObj({"Percepciones de IVA":g.percepIVA,"Percepciones de Ingresos Brutos":g.percepIIBB}, g.percepciones, "Percepciones del período")}<p style="font-size:12px;color:var(--gris);margin-top:10px">ML las factura como pago a cuenta de impuestos. Vendra no las resta de la ganancia; si la cuenta no las puede descontar en ninguna declaración, son un costo más.</p>`:""));
+    if(k==="publi") return ventana("Publicidad", detalleObj(Object.assign({}, g.publicidadDesglose||{}), publi, "Total publicidad") + ((+g.cuponesVendedor)?`<p style="font-size:12px;color:var(--gris);margin-top:10px">Los cupones que pone EyG (${money(g.cuponesVendedor)}) no van acá: Mercado Pago ya los descontó de cada venta y están en Cargos de ML.</p>`:""));
+    if(k==="imp") return ventana("Impuestos", detalleObj({"Retenciones de Mercado Pago al cobrar (en cada venta)":ret,"Percepción de IVA (factura de ML)":B.percIVA,"Percepciones de Ingresos Brutos (factura de ML)":B.percIIBB,"Otros":r2(B.impPeriodo-B.percIVA-B.percIIBB)}, imp, "Total que se resta") + `<p style="font-size:12px;color:var(--gris);margin-top:10px">La cuenta no está inscripta en IVA ni tiene alícuota de Ingresos Brutos cargada: lo que retienen y perciben no se puede descontar en ninguna declaración, así que es costo. Las percepciones van el día de la factura de ML (la de IVA, RG 5319, cae el 5 de cada mes). Mismo cálculo que Vendra.</p>`);
   });
   cu.querySelectorAll("[data-pub]").forEach(el=>el.onclick=()=>{ ST.tab="pubs"; ST.abiertaP=el.dataset.pub; pintar(); });
 }
@@ -606,8 +616,8 @@ function tarjetaMargen(c){
     {k:"Ganancia",           v:Math.max(c.gan,0), col:"var(--teal)",  tip:"Lo que queda"},
     {k:"Costo del producto", v:c.costo,           col:"#7F9C98",      tip:"Unidades × costo del motor"},
     {k:"Cargos de ML",       v:c.cargos,          col:"var(--bad)",   tip:"Comisión, costo fijo, cuotas y envíos"},
-    {k:"Publicidad",         v:c.publi,           col:"var(--gold)",  tip:"Product Ads, Display y cupones propios"},
-    {k:"Impuestos",          v:c.imp,             col:"var(--warn)",  tip:"Retenciones al cobrar"},
+    {k:"Publicidad",         v:c.publi,           col:"var(--gold)",  tip:"Product Ads y Display (los cupones propios van en Cargos)"},
+    {k:"Impuestos",          v:c.imp,             col:"var(--warn)",  tip:"Retenciones al cobrar y percepciones de la factura de ML"},
   ];
   const total = Math.max(c.ventas, partes.reduce((a,p)=>a+Math.max(p.v,0),0), 1);
   let acc = 0;
@@ -646,8 +656,8 @@ function cascada(c, g){
   return `<div class="casc">
     ${fila("Ventas",c.ventas,"","Lo que pagaron los compradores")}
     ${fila("− Cargos de Mercado Libre",-c.cargos,"menos","Comisión, costo fijo, cuotas, envíos y otros cargos de ML")}
-    ${fila("− Publicidad",-c.publi,"menos","Product Ads, Display y cupones propios")}
-    ${fila("− Impuestos",-c.imp,"menos","Percepciones y retenciones")}
+    ${fila("− Publicidad",-c.publi,"menos","Product Ads y Display (los cupones propios ya van en Cargos)")}
+    ${fila("− Impuestos",-c.imp,"menos","Retenciones al cobrar y percepciones de la factura de ML (no se recuperan: cuenta no inscripta)")}
     ${fila("− Costo (motor de precios)",-c.costo,"menos","Unidades × costo del motor")}
     ${fila("= Ganancia",c.gan,"tot","Lo que queda")}
   </div>
