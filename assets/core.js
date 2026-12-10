@@ -633,6 +633,15 @@ window.EYG = (function(){
     {key:"plataformas", dept:"comercial", cat:"Comercial", ico:"🏥", titulo:"Plataformas",
       desc:"Cómo nos va en los portales donde los hospitales piden cotización: cuánto cotizamos, cuánto ganamos, a quién y en qué productos.",
       roles:["lider"], ready:true, path:()=>"comercial/plataformas.html"},
+    /* Medicyn: los afiliados crónicos de IPAM (Anexo II C) que EyG va a abastecer.
+       Qué toma cada uno, con qué cobertura (100% o 40%, la escrita a mano en el
+       Anexo), si lo tenemos y, si falta, sus reemplazos EXACTOS: misma droga y
+       misma concentración, otro laboratorio (cruce con el vademécum ANMAT).
+       Son datos de salud: viven en Supabase (medicyn_*), protegidos por rol con
+       medicyn_puede(); nunca en el repo. Por ahora sólo admin y dirección. */
+    {key:"medicyn", dept:"comercial", cat:"Comercial", ico:"📋", titulo:"Medicyn · Crónicos IPAM",
+      desc:"Los afiliados crónicos de IPAM que atiende Medicyn: qué toma cada uno, con qué cobertura, si lo tenemos y, si falta, sus reemplazos exactos (misma droga y concentración, otro laboratorio).",
+      roles:["direccion"], ready:true, path:()=>"medicyn/index.html"},
     /* Mercado Libre: la cuenta de ML de EyG (BG20241203094615) al centavo — cada venta con lo
        que descontó ML, cada publicación con su costo del MOTOR DE PRECIOS y su ganancia. Los datos
        vienen de Vendra (donde está conectada la cuenta) por la función ml-vendra; el vínculo

@@ -1,0 +1,560 @@
+-- =====================================================================
+-- Medicyn · afiliados crónicos IPAM (Anexo II C)
+-- Módulo independiente del Core. Este archivo tiene SÓLO la estructura:
+-- los datos de los afiliados (nombres, diagnósticos) son datos de salud y
+-- NUNCA van al repo, que es público. Se cargan aparte, directo en Supabase.
+--
+-- Regla de equivalencia (no se negocia): un reemplazo es la MISMA droga, en
+-- la MISMA concentración; sólo puede cambiar el laboratorio. Lo que no se
+-- puede afirmar con datos exactos se muestra aparte, marcado "verificar",
+-- y nunca se mezcla con los equivalentes exactos.
+-- =====================================================================
+
+-- El cruce producto de Odoo → presentación ANMAT va por odoo_product_id.
+create index if not exists vademecum_presentacion_odoo_idx
+  on public.vademecum_presentacion (odoo_product_id) where odoo_product_id is not null;
+create index if not exists vademecum_alfabeta_odoo_odoo_idx
+  on public.vademecum_alfabeta_odoo (odoo_product_id) where odoo_product_id is not null;
+
+-- ---------------------------------------------------------------------
+-- Quién puede ver el módulo. Un solo lugar: para sumar un rol, se cambia acá.
+-- ---------------------------------------------------------------------
+create or replace function public.medicyn_puede() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(public.core_rol() = any (array['admin','direccion']), false)
+$$;
+
+-- Lo mismo, o una conexión DIRECTA a la base (mantenimiento: carga y recálculo).
+-- Ojo: session_user y no current_user, que dentro de una función security
+-- definer es siempre el dueño. Por la API, session_user es "authenticator".
+create or replace function public.medicyn__ok() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.medicyn_puede() or session_user in ('postgres', 'supabase_admin')
+$$;
+
+-- ---------------------------------------------------------------------
+-- Tablas
+-- ---------------------------------------------------------------------
+-- Una fila por renglón del Anexo II C, con la cobertura escrita a mano.
+create table if not exists public.medicyn_padron (
+  fila             int primary key,          -- renglón del Anexo (1..1224)
+  hoja             int,
+  nro_afiliado     text,
+  afiliado         text not null,
+  diagnostico      text,
+  producto_texto   text,                     -- tal cual figura en el Anexo
+  dosis_mensual    numeric,
+  fecha_desde      date,
+  fecha_hasta      date,
+  cobertura        smallint check (cobertura in (40, 100)),
+  cobertura_estado text not null,            -- OK / TACHADO / DUDA / SIN ANOTACION / NO COINCIDE CON LEYENDA ...
+  regla_leyenda    text,                     -- lo que diría la leyenda de la hoja 1
+  observacion      text,
+  fuente           text not null,
+  cargado_en       timestamptz not null default now()
+);
+
+-- Una fila por producto distinto del Anexo: con qué producto de Odoo se ata.
+-- Sólo se ata solo lo que coincide EXACTO por nombre; el resto queda
+-- "a_confirmar" con candidatos, y lo confirma una persona.
+create table if not exists public.medicyn_producto (
+  producto_texto text primary key,
+  catalogo_id    bigint,                     -- = catalogo.id (product.product de Odoo)
+  estado         text not null check (estado in ('vinculado','a_confirmar','sin_vinculo')),
+  metodo         text,                       -- nombre_exacto | confirmado_a_mano
+  candidatos     jsonb not null default '[]'::jsonb,
+  revisado_por   text,
+  revisado_en    timestamptz,
+  nota           text
+);
+
+alter table public.medicyn_padron   enable row level security;
+alter table public.medicyn_producto enable row level security;
+drop policy if exists "medicyn: solo autorizados" on public.medicyn_padron;
+create policy "medicyn: solo autorizados" on public.medicyn_padron
+  for select using (public.medicyn_puede());
+drop policy if exists "medicyn: solo autorizados" on public.medicyn_producto;
+create policy "medicyn: solo autorizados" on public.medicyn_producto
+  for select using (public.medicyn_puede());
+-- Sin políticas de escritura: se escribe sólo por medicyn_vincular().
+
+-- ---------------------------------------------------------------------
+-- Normalizadores
+-- ---------------------------------------------------------------------
+create or replace function public.medicyn_norm(t text) returns text
+language sql immutable set search_path = public as $$
+  select nullif(btrim(regexp_replace(upper(unaccent_simple(coalesce(t,''))), '\s+', ' ', 'g')), '')
+$$;
+
+-- Concentración de UN componente de la fórmula ANMAT, en forma canónica:
+--   "50 MG/COMPRIMIDO" → 50000MCG     "100 MG / 5 ML" → 20000MCG/ML
+--   "20 MG/ML"         → 20000MCG/ML  "4 MG / 24 HS"  → 166.666667MCG/H
+-- Lo que no se puede leer con certeza vuelve como "TXT:<texto>": sólo es
+-- igual a otro texto idéntico (nunca se adivina una equivalencia).
+create or replace function public.medicyn_conc(q text) returns text
+language plpgsql immutable set search_path = public as $$
+declare t text; m text[]; v numeric; u text; d numeric; du text; suf text := '';
+begin
+  t := medicyn_norm(q);
+  if t is null then return null; end if;
+  t := replace(t, ',', '.');
+  t := regexp_replace(t, '\s*/\s*', '/', 'g');
+  m := regexp_match(t,
+    '^([0-9]+(?:\.[0-9]+)?)\s*(MCG|MG|GR|G|UI|U|ML|%)(\s*%)?(?:/([0-9]+(?:\.[0-9]+)?)?\s*([A-Z][A-Z. ]*))?$');
+  if m is null then return 'TXT:' || t; end if;
+  -- "40.000 UI": en unidades el punto es de miles. En masa ("2.500 MG") es
+  -- ambiguo (¿2,5 o 2500?): no se interpreta, queda como texto.
+  if m[1] ~ '^[1-9][0-9]{0,2}(\.[0-9]{3})+$' then
+    if m[2] in ('UI','U') then m[1] := replace(m[1], '.', '');
+    else return 'TXT:' || t; end if;
+  end if;
+  v := m[1]::numeric; u := m[2];
+  if    u = 'MG'        then v := v * 1000;    u := 'MCG';
+  elsif u in ('G','GR')   then v := v * 1000000; u := 'MCG';
+  elsif u = 'U'           then u := 'UI';
+  elsif u = '%'           then u := 'PCT';
+  end if;
+  if m[3] is not null then suf := '%'; end if;
+  if m[5] is not null then
+    d  := coalesce(m[4]::numeric, 1);
+    du := btrim(m[5]);
+    if d = 0 then return 'TXT:' || t; end if;
+    if    du = 'ML'                                   then v := v / d; suf := suf || '/ML';
+    elsif du in ('G','GR')                            then v := v / d; suf := suf || '/G';
+    elsif du in ('H','HS','HORA','HORAS')             then v := v / d; suf := suf || '/H';
+    elsif du in ('DOSIS','PULSACION','PULSACIONES','INHALACION','DISPARO','APLICACION')
+                                                      then v := v / d; suf := suf || '/DOSIS';
+    elsif d = 1 and du ~ '^(COMPRIMIDO|COMP\.?|CAPSULA|CAP\.?|CAPS\.?|SOBRE|AMP\.?|AMPOLLA|FRASCO AMPOLLA|FCO\.? AMP\.?|VIAL|UNIDAD|SUPOSITORIO|OVULO|PARCHE|GRAGEA|TABLETA)$'
+                                                      then null;  -- "por unidad": es lo mismo que sin denominador
+    else return 'TXT:' || t;
+    end if;
+  end if;
+  return trim_scale(round(v, 6))::text || u || suf;
+end $$;
+
+-- Fórmula ANMAT completa en clave comparable. Devuelve dos claves:
+--   completa: cada droga con su sal tal cual la declara el registro + concentración
+--   base:     la misma, con la sal quitada (sirve para mostrar "sal distinta, verificar")
+-- Si la fórmula está cortada ("...") o algún componente no se puede leer, no hay clave.
+create or replace function public.medicyn_formula(g text)
+returns table(completa text, base text, componentes int)
+language sql stable set search_path = public as $$
+  with p as (
+    select btrim(coalesce(substring(x from '^(.*?)\s+[0-9]'), x)) as crudo,
+           btrim(substring(x from '^.*?\s+([0-9].*)$'))            as cant
+      from unnest(regexp_split_to_array(coalesce(g,''), '\s*\+\s*')) as x
+     where btrim(x) <> ''
+  ), n as (
+    select coalesce((select medicyn_norm(a.hacia) from vademecum_alias_droga a
+                      where a.desde = medicyn_norm(p.crudo) and a.estado <> 'rechazado'),
+                    medicyn_norm(p.crudo)) as nom,
+           medicyn_conc(p.cant) as conc
+      from p
+  )
+  select case when g is null or g ~ '\.\.\.' or count(*) = 0
+                or bool_or(nom is null or conc is null) then null
+              else string_agg(nom || ' ' || conc, ' + ' order by nom, conc) end,
+         case when g is null or g ~ '\.\.\.' or count(*) = 0
+                or bool_or(nom is null or conc is null) then null
+              else string_agg(coalesce(medicyn_norm(vademecum_nombre_para_buscar(nom)), nom) || ' ' || conc,
+                              ' + ' order by coalesce(medicyn_norm(vademecum_nombre_para_buscar(nom)), nom), conc) end,
+         count(*)::int
+    from n
+$$;
+
+-- Familia de la forma farmacéutica: se le quitan SÓLO palabras cosméticas
+-- (recubierto, ranurado, dura/blanda...). Todo lo que cambia cómo se libera la
+-- droga (liberación prolongada, gastrorresistente, sublingual, efervescente...)
+-- se conserva, así nunca se cruza un "AP" con uno común.
+create or replace function public.medicyn_forma_familia(f text) returns text
+language sql immutable set search_path = public as $$
+  select nullif(btrim(regexp_replace(regexp_replace(medicyn_norm(f),
+    '\y(RECUBIERT[OA]S?|CON CUBIERTA PELICULAR|PELICULAR|RANURAD[OA]S?|BIRRANURAD[OA]S?|TRIRRANURAD[OA]S?|DURAS?|BLANDAS?|OBLONG[OA]S?)\y',
+    '', 'g'), '\s+', ' ', 'g')), '')
+$$;
+
+-- AlfaBeta: concentración tal cual figura en el nombre ("850 mg", "50/12.5 mg").
+create or replace function public.medicyn_conc_ab(envase text) returns text
+language sql immutable set search_path = public as $$
+  select regexp_replace(replace(lower((regexp_match(coalesce(envase,''),
+    '^\s*([0-9][0-9.,]*(?:\s*/\s*[0-9][0-9.,]*)*\s*(?:mcg|mg|g|ui|u|%|ml)(?:\s*/\s*[0-9.,]*\s*(?:ml|g|h|hs|dosis))?)',
+    'i'))[1]), ',', '.'), '\s+', '', 'g')
+$$;
+
+-- AlfaBeta: la forma abreviada ("comp.rec.", "caps.", "comp.lib.prol.").
+create or replace function public.medicyn_abbr_ab(envase text) returns text
+language sql immutable set search_path = public as $$
+  select nullif(regexp_replace(lower(regexp_replace(
+           regexp_replace(coalesce(envase,''),
+             '^\s*[0-9][0-9.,]*(?:\s*/\s*[0-9][0-9.,]*)*\s*(?:mcg|mg|g|ui|u|%|ml)(?:\s*/\s*[0-9.,]*\s*(?:ml|g|h|hs|dosis))?', '', 'i'),
+           '\s*x\s*[0-9].*$', '', 'i')), '\s+', '', 'g'), '')
+$$;
+
+-- AlfaBeta: ¿el nombre dice liberación modificada? (AP, LP, MR, XR, Retard, Cronos...)
+create or replace function public.medicyn_lib_ab(nombre text) returns boolean
+language sql immutable set search_path = public as $$
+  -- Sólo palabras enteras: "lib" dentro de una marca (EMGLIBER, SIGLIBER) no cuenta.
+  select coalesce(nombre,'') ~* '(\y(AP|LP|LM|LC|LS|MR|XR|SR|CR|XL|ER|ZOK|RETARD|OROS|CRONOS|DEPOT|PROLONGADA|PROLONGADO)\y|\yA\.P\.|\yL\.P\.|\ylib\.|\yli\.p\.|\yliberaci|\yprol\.|\ymodif|\ycont\.)'
+$$;
+
+-- Los números que aparecen en un texto (para comparar concentraciones).
+create or replace function public.medicyn_nums(t text) returns numeric[]
+language sql immutable as $$
+  select coalesce(array_agg(distinct trim_scale(x[1]::numeric)), '{}')
+    from regexp_matches(replace(coalesce(t,''), ',', '.'), '([0-9]+(?:\.[0-9]+)?)', 'g') as x
+$$;
+
+-- ¿La ficha ANMAT atada a este producto es de verdad la suya? Se contrasta con
+-- lo que dice su propio nombre comercial (AlfaBeta). Devuelve el problema, o
+-- null si no hay nada que objetar. Un producto con problema NO se usa para
+-- declarar equivalencias por ANMAT (p.ej. CARTAN 100 mg atado a un registro de
+-- 50 mg, o UROKIT sobres atado a comprimidos de liberación prolongada).
+create or replace function public.medicyn_anmat_problema(conc_ab text, abbr_ab text, lib_ab boolean,
+                                                         generico text, forma text) returns text
+language sql immutable set search_path = public as $$
+  select case
+    when generico is null then null
+    when conc_ab is not null and not (medicyn_nums(conc_ab) <@ medicyn_nums(generico))
+      then 'El nombre dice ' || conc_ab || ' y la ficha ANMAT atada dice ' || generico
+    when abbr_ab ~* '^comp' and medicyn_norm(forma) !~ '(COMPRIMIDO|TABLETA|GRAGEA)'
+      then 'El nombre dice comprimidos y la ficha ANMAT atada dice ' || coalesce(forma,'?')
+    when abbr_ab ~* '^(caps|cáps|cps|cap\.)' and medicyn_norm(forma) !~ 'CAPSULA'
+      then 'El nombre dice cápsulas y la ficha ANMAT atada dice ' || coalesce(forma,'?')
+    when abbr_ab ~* '^sob' and medicyn_norm(forma) ~ '(COMPRIMIDO|CAPSULA)'
+      then 'El nombre dice sobres y la ficha ANMAT atada dice ' || coalesce(forma,'?')
+    when lib_ab and medicyn_norm(forma) !~ '(LIBERACION|ACCION PROLONGADA|PROLONGAD|MODIFICAD|CONTROLAD|RETARD|SOSTENID|EXTENDID|TRANSDERM)'
+      then 'El nombre indica liberación modificada y la ficha ANMAT atada dice ' || coalesce(forma,'?')
+  end
+$$;
+
+-- Unidades del envase, sólo cuando se pueden leer sin dudas ("comp.x 30" → 30).
+create or replace function public.medicyn_unidades(envase text) returns int
+language sql immutable as $$
+  select nullif((regexp_match(coalesce(envase,''), 'x\s*([0-9]+)\s*$', 'i'))[1], '')::int
+$$;
+
+-- ---------------------------------------------------------------------
+-- La clave de cada producto del catálogo (Odoo) para comparar.
+-- ---------------------------------------------------------------------
+create or replace view public.medicyn_clave_v as
+select c.id, c.codigo, c.nombre, c.droga, c.lab, c.forma as forma_ab, c.stock, c.activo,
+       btrim(split_part(c.nombre, ' - ', 1)) as marca,
+       btrim(split_part(c.nombre, ' - ', 2)) as envase,
+       pr.id as presentacion_id, coalesce(pr.via_anmat, pr.via) as via,
+       r.id as registro_id, r.certificado, r.nombre_comercial, r.laboratorio as lab_anmat,
+       coalesce(r.generico_completo, r.generico) as generico,
+       r.forma as forma_anmat,
+       -- la fórmula ANMAT sólo cuenta si la ficha atada coincide con el nombre
+       case when chk.problema is null then f.completa end as formula,
+       case when chk.problema is null then f.base end as formula_base,
+       medicyn_norm(r.forma) as forma_n,
+       medicyn_forma_familia(r.forma) as familia,
+       ab.conc_ab, ab.abbr_ab, ab.lib_ab,
+       medicyn_unidades(split_part(c.nombre, ' - ', 2)) as unidades,
+       chk.problema as anmat_problema
+  from public.catalogo c
+  cross join lateral (
+    select medicyn_conc_ab(split_part(c.nombre, ' - ', 2)) as conc_ab,
+           medicyn_abbr_ab(split_part(c.nombre, ' - ', 2)) as abbr_ab,
+           medicyn_lib_ab(split_part(c.nombre, ' - ', 1) || ' ' || split_part(c.nombre, ' - ', 2)) as lib_ab
+  ) ab
+  left join lateral (
+    select x.* from (
+      select x1.*, 1 as pri from public.vademecum_presentacion x1
+       where x1.odoo_product_id = c.id and x1.estado <> 'rechazado' and x1.registro_id is not null
+      union all
+      select x2.*, 2 from public.vademecum_alfabeta_odoo a
+        join public.vademecum_presentacion x2 on x2.id = a.presentacion_id
+       where a.odoo_product_id = c.id and x2.estado <> 'rechazado' and x2.registro_id is not null
+    ) x order by x.pri, (x.contraste = 'coincide') desc nulls last, x.id limit 1
+  ) pr on true
+  left join public.vademecum_registro r on r.id = pr.registro_id
+  left join lateral public.medicyn_formula(coalesce(r.generico_completo, r.generico)) f on true
+  left join lateral (
+    select public.medicyn_anmat_problema(ab.conc_ab, ab.abbr_ab, ab.lib_ab,
+                                         coalesce(r.generico_completo, r.generico), r.forma) as problema
+  ) chk on true;
+
+revoke all on public.medicyn_clave_v from anon, authenticated;
+revoke all on public.medicyn_padron, public.medicyn_producto from anon;
+
+-- ---------------------------------------------------------------------
+-- Alternativas de un producto. Niveles:
+--   exacta    misma fórmula ANMAT (drogas + sal + concentración) y misma forma
+--   forma     misma fórmula, forma con diferencia cosmética (p.ej. comp. vs comp.rec.) → verificar
+--   sal       misma droga y concentración, la sal declarada difiere → verificar
+--   alfabeta  sin fórmula ANMAT de un lado: coincide droga AlfaBeta + concentración
+--             del nombre + forma + tipo de liberación → verificar
+-- ---------------------------------------------------------------------
+create or replace function public.medicyn__alternativas(p_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare b record; res jsonb; pal text;
+begin
+  select * into b from medicyn_clave_v where id = p_id;
+  if not found then return jsonb_build_object('error', 'producto inexistente'); end if;
+  -- primer componente de la fórmula, para buscar por ANMAT además de por AlfaBeta
+  pal := nullif(split_part(split_part(coalesce(b.formula_base,''), ' + ', 1), ' ', 1), '');
+
+  with ids as (
+    select c.id from catalogo c
+     where c.activo and c.id <> b.id and b.droga is not null and lower(c.droga) = lower(b.droga)
+    union
+    select x.odoo_product_id from vademecum_presentacion x
+     where pal is not null and length(pal) >= 4
+       and upper(unaccent_simple(x.generico)) like '%' || pal || '%'
+       and x.odoo_product_id is not null and x.odoo_product_id <> b.id
+  ),
+  v as (
+    select k.* from medicyn_clave_v k join ids on ids.id = k.id where k.activo
+  ),
+  cl as (
+    select v.*,
+      (b.via is null or v.via is null or medicyn_norm(b.via) = medicyn_norm(v.via)) as via_ok,
+      case
+        when b.formula is not null and v.formula = b.formula and v.forma_n = b.forma_n then 'exacta'
+        when b.formula is not null and v.formula = b.formula and v.familia = b.familia then 'forma'
+        when b.formula_base is not null and v.formula_base = b.formula_base
+             and v.formula is distinct from b.formula and v.familia = b.familia then 'sal'
+        when (b.formula is null or v.formula is null)
+             and b.droga is not null and lower(v.droga) = lower(b.droga)
+             and b.conc_ab is not null and v.conc_ab = b.conc_ab
+             and v.forma_ab is not distinct from b.forma_ab
+             and v.lib_ab = b.lib_ab
+             and v.abbr_ab is not distinct from b.abbr_ab then 'alfabeta'
+      end as nivel0
+    from v
+  ),
+  -- ANMAT los da por iguales pero los nombres comerciales no cierran: uno dice
+  -- liberación modificada y el otro no, o dicen dosis distintas (p.ej. jeringas de
+  -- metotrexato 15 mg/0,6 ml y 20 mg/0,8 ml: misma concentración por ml, OTRA dosis
+  -- por unidad). No se ofrece como exacto: va aparte, para verificar.
+  cl2 as (
+    select cl.*,
+      (cl.lib_ab <> b.lib_ab) as choca_lib,
+      (b.conc_ab is not null and cl.conc_ab is not null
+       and not (medicyn_nums(b.conc_ab) <@ medicyn_nums(cl.conc_ab)
+                or medicyn_nums(cl.conc_ab) <@ medicyn_nums(b.conc_ab))) as choca_dosis
+    from cl
+  ),
+  cl3 as (
+    select cl2.*, case when cl2.nivel0 in ('exacta','forma','sal') and (cl2.choca_lib or cl2.choca_dosis)
+                       then 'conflicto' else cl2.nivel0 end as nivel
+      from cl2
+  ),
+  ok as (
+    select cl.*,
+      array_remove(array[
+        case when cl.nivel = 'conflicto' and cl.choca_lib then 'ANMAT los da como iguales, pero el nombre de uno indica liberación modificada y el del otro no' end,
+        case when cl.nivel = 'conflicto' and cl.choca_dosis then 'ANMAT los da como iguales, pero los nombres dicen dosis distintas: ' || b.conc_ab || ' / ' || cl.conc_ab end,
+        case when cl.anmat_problema is not null then 'Su ficha ANMAT no coincide con su nombre, no se usó: ' || cl.anmat_problema end,
+        case when not cl.via_ok then 'Vía distinta: ' || coalesce(b.via,'?') || ' / ' || coalesce(cl.via,'?') end,
+        case when cl.nivel in ('exacta','forma','sal') and (b.via is null or cl.via is null)
+             then 'Vía no informada en ANMAT' end,
+        case when cl.nivel = 'forma' then 'Forma: ' || coalesce(b.forma_anmat,'?') || ' → ' || coalesce(cl.forma_anmat,'?') end,
+        case when cl.nivel = 'sal' then 'Fórmula declarada: ' || coalesce(cl.generico,'?') end,
+        case when cl.nivel = 'alfabeta' then 'Sin fórmula ANMAT para comparar: coincide sólo por AlfaBeta' end,
+        case when cl.nivel in ('exacta','forma','sal') and lower(coalesce(cl.droga,'')) <> lower(coalesce(b.droga,''))
+             then 'AlfaBeta le asigna otra droga: ' || coalesce(cl.droga,'(sin droga)') end,
+        case when cl.nivel in ('exacta','forma','sal') and b.conc_ab is not null and cl.conc_ab is not null
+                  and medicyn_nums(cl.conc_ab) <> medicyn_nums(b.conc_ab)
+             then 'El nombre comercial dice ' || cl.conc_ab || ' y el original ' || b.conc_ab end
+      ], null) as avisos
+    from cl3 cl where cl.nivel is not null and cl.via_ok
+  )
+  select jsonb_build_object(
+    'base', jsonb_build_object(
+       'id', b.id, 'codigo', b.codigo, 'marca', b.marca, 'envase', b.envase, 'lab', b.lab,
+       'stock', b.stock, 'activo', b.activo, 'droga', b.droga, 'forma_ab', b.forma_ab,
+       'generico', case when b.anmat_problema is null then b.generico end,
+       'forma_anmat', case when b.anmat_problema is null then b.forma_anmat end,
+       'certificado', case when b.anmat_problema is null then b.certificado end,
+       'via', b.via, 'formula', b.formula, 'unidades', b.unidades,
+       'avisos', array_remove(array[
+          case when b.anmat_problema is not null then 'La ficha ANMAT atada a este producto no coincide con su nombre, así que no se usa: ' || b.anmat_problema || '. Sólo se compara por AlfaBeta.'
+               when b.formula is null then 'Este producto no tiene fórmula ANMAT legible: sólo se puede comparar por AlfaBeta' end,
+          case when not b.activo then 'Producto archivado en Odoo' end], null)),
+    'alternativas', coalesce(jsonb_agg(jsonb_build_object(
+       'id', ok.id, 'codigo', ok.codigo, 'marca', ok.marca, 'envase', ok.envase, 'lab', ok.lab,
+       'stock', ok.stock, 'droga', ok.droga,
+       'generico', case when ok.anmat_problema is null then ok.generico end,
+       'forma_anmat', case when ok.anmat_problema is null then ok.forma_anmat end,
+       'forma_ab', ok.forma_ab,
+       'certificado', case when ok.anmat_problema is null then ok.certificado end,
+       'unidades', ok.unidades,
+       'nivel', ok.nivel, 'avisos', to_jsonb(ok.avisos))
+       order by array_position(array['exacta','forma','sal','conflicto','alfabeta'], ok.nivel),
+                (ok.stock > 0) desc, ok.stock desc, ok.marca, ok.envase), '[]'::jsonb))
+  into res from ok;
+  return res;
+end $$;
+
+-- Lo que llama la pantalla: el mismo cálculo, con control de permiso.
+create or replace function public.medicyn_alternativas(p_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return medicyn__alternativas(p_id);
+end $$;
+
+-- Equivalencias ya calculadas para los productos del Anexo. La equivalencia
+-- (qué es igual a qué) cambia poco; el STOCK se lee siempre en vivo del catálogo.
+-- La ventana de alternativas NO usa esta tabla: calcula todo en el momento.
+create table if not exists public.medicyn_equivalencia (
+  catalogo_id  bigint not null,
+  alt_id       bigint not null,
+  nivel        text   not null,
+  calculado_en timestamptz not null default now(),
+  primary key (catalogo_id, alt_id)
+);
+alter table public.medicyn_equivalencia drop constraint if exists medicyn_equivalencia_nivel_check;
+alter table public.medicyn_equivalencia add constraint medicyn_equivalencia_nivel_check
+  check (nivel in ('exacta','forma','sal','conflicto','alfabeta'));
+create table if not exists public.medicyn_equivalencia_estado (
+  catalogo_id  bigint primary key,
+  calculado_en timestamptz not null default now(),
+  sin_anmat    boolean not null default false
+);
+alter table public.medicyn_equivalencia        enable row level security;
+alter table public.medicyn_equivalencia_estado enable row level security;
+revoke all on public.medicyn_equivalencia, public.medicyn_equivalencia_estado from anon;
+
+create or replace function public.medicyn__guardar_equivalencias(p_id bigint) returns int
+language plpgsql security definer set search_path = public as $$
+declare a jsonb; n int;
+begin
+  a := medicyn__alternativas(p_id);
+  delete from medicyn_equivalencia where catalogo_id = p_id;
+  insert into medicyn_equivalencia (catalogo_id, alt_id, nivel)
+  select p_id, (e->>'id')::bigint, e->>'nivel'
+    from jsonb_array_elements(coalesce(a->'alternativas','[]'::jsonb)) e
+  on conflict do nothing;
+  get diagnostics n = row_count;
+  insert into medicyn_equivalencia_estado (catalogo_id, calculado_en, sin_anmat)
+  values (p_id, now(), (a->'base'->>'formula') is null)
+  on conflict (catalogo_id) do update set calculado_en = now(), sin_anmat = excluded.sin_anmat;
+  return n;
+end $$;
+
+-- Recalcula por tandas (cada producto tarda ~0,5 s). p_todo = true rehace todo
+-- desde el más viejo; si no, sólo los que nunca se calcularon.
+create or replace function public.medicyn_recalcular(p_max int default 40, p_todo boolean default false)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare i bigint; hechos int := 0; desde timestamptz := now();
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  for i in
+    select distinct mp.catalogo_id from medicyn_producto mp
+      left join medicyn_equivalencia_estado s on s.catalogo_id = mp.catalogo_id
+     where mp.catalogo_id is not null
+       and (s.catalogo_id is null or (p_todo and s.calculado_en < desde))
+     order by mp.catalogo_id limit greatest(p_max, 1)
+  loop
+    perform medicyn__guardar_equivalencias(i);
+    hechos := hechos + 1;
+  end loop;
+  return jsonb_build_object('hechos', hechos,
+    'faltan', (select count(distinct mp.catalogo_id) from medicyn_producto mp
+                 left join medicyn_equivalencia_estado s on s.catalogo_id = mp.catalogo_id
+                where mp.catalogo_id is not null and s.catalogo_id is null));
+end $$;
+
+-- El listado completo: renglones del Anexo + vínculo + producto + stock.
+create or replace function public.medicyn_listado() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return (
+    select jsonb_build_object(
+      'filas', coalesce(jsonb_agg(jsonb_build_object(
+        'fila', p.fila, 'hoja', p.hoja, 'nro', p.nro_afiliado, 'afiliado', p.afiliado,
+        'diagnostico', p.diagnostico, 'producto', p.producto_texto, 'dosis', p.dosis_mensual,
+        'desde', p.fecha_desde, 'hasta', p.fecha_hasta, 'cobertura', p.cobertura,
+        'cob_estado', p.cobertura_estado, 'regla', p.regla_leyenda, 'obs', p.observacion,
+        'vinculo', mp.estado, 'metodo', mp.metodo, 'catalogo_id', mp.catalogo_id,
+        'codigo', c.codigo, 'nombre', c.nombre, 'droga', c.droga, 'lab', c.lab,
+        'stock', c.stock, 'activo', c.activo,
+        'alt_calculado', eq.calculado_en, 'sin_anmat', eq.sin_anmat,
+        'exactas', eq.exactas, 'exactas_stock', eq.exactas_stock,
+        'verificar', eq.verificar, 'verificar_stock', eq.verificar_stock)
+        order by p.fila), '[]'::jsonb),
+      'fuente', (select min(fuente) from medicyn_padron),
+      'armado', now())
+    from medicyn_padron p
+    left join medicyn_producto mp on mp.producto_texto = p.producto_texto
+    left join catalogo c on c.id = mp.catalogo_id
+    left join lateral (
+      select s.calculado_en, s.sin_anmat,
+             count(*) filter (where e.nivel = 'exacta')                        as exactas,
+             count(*) filter (where e.nivel = 'exacta' and a.stock > 0 and a.activo)  as exactas_stock,
+             count(*) filter (where e.nivel <> 'exacta')                       as verificar,
+             count(*) filter (where e.nivel <> 'exacta' and a.stock > 0 and a.activo) as verificar_stock
+        from medicyn_equivalencia_estado s
+        left join medicyn_equivalencia e on e.catalogo_id = s.catalogo_id
+        left join catalogo a on a.id = e.alt_id
+       where s.catalogo_id = mp.catalogo_id
+       group by s.calculado_en, s.sin_anmat
+    ) eq on true
+  );
+end $$;
+
+-- Los productos que una persona tiene que atar a mano, con sus candidatos.
+create or replace function public.medicyn_pendientes() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'producto', mp.producto_texto, 'estado', mp.estado, 'catalogo_id', mp.catalogo_id,
+      'candidatos', mp.candidatos, 'nota', mp.nota,
+      'renglones', (select count(*) from medicyn_padron p where p.producto_texto = mp.producto_texto))
+      order by mp.producto_texto)
+    from medicyn_producto mp where mp.estado <> 'vinculado'), '[]'::jsonb);
+end $$;
+
+-- Atar (o desatar) un producto del Anexo con uno de Odoo. Queda quién y cuándo.
+create or replace function public.medicyn_vincular(p_texto text, p_catalogo_id bigint, p_nota text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare quien text := coalesce(auth.jwt() ->> 'email', 'desconocido');
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  if p_catalogo_id is not null and not exists (select 1 from catalogo where id = p_catalogo_id) then
+    raise exception 'el producto % no existe en el catálogo', p_catalogo_id;
+  end if;
+  update medicyn_producto set
+    catalogo_id  = p_catalogo_id,
+    estado       = case when p_catalogo_id is null then 'sin_vinculo' else 'vinculado' end,
+    metodo       = case when p_catalogo_id is null then null else 'confirmado_a_mano' end,
+    revisado_por = quien, revisado_en = now(),
+    nota         = coalesce(p_nota, nota)
+  where producto_texto = p_texto;
+  if not found then raise exception 'producto del Anexo inexistente: %', p_texto; end if;
+  if p_catalogo_id is not null then perform medicyn__guardar_equivalencias(p_catalogo_id); end if;
+  return (select to_jsonb(mp) from medicyn_producto mp where producto_texto = p_texto);
+end $$;
+
+-- Buscar en el catálogo para atar a mano (por nombre, código o droga).
+create or replace function public.medicyn_buscar_catalogo(q text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', id, 'codigo', codigo, 'nombre', nombre,
+                     'droga', droga, 'stock', stock, 'activo', activo) order by activo desc, sim desc, nombre)
+    from (
+      select c.*, similarity(medicyn_norm(c.nombre), medicyn_norm(q)) as sim
+        from catalogo c
+       where length(btrim(coalesce(q,''))) >= 3
+         and (c.codigo = upper(btrim(q))
+              or medicyn_norm(c.nombre) like all (
+                   select '%' || w || '%' from unnest(regexp_split_to_array(medicyn_norm(q), ' ')) w))
+       order by c.activo desc, sim desc limit 40
+    ) t), '[]'::jsonb);
+end $$;
+
+revoke all on function public.medicyn__alternativas(bigint), public.medicyn__guardar_equivalencias(bigint) from anon, authenticated, public;
+revoke all on function public.medicyn_alternativas(bigint), public.medicyn_recalcular(int, boolean),
+  public.medicyn_listado(), public.medicyn_pendientes(), public.medicyn_vincular(text, bigint, text),
+  public.medicyn_buscar_catalogo(text) from anon, public;
+grant execute on function public.medicyn_alternativas(bigint), public.medicyn_recalcular(int, boolean),
+  public.medicyn_listado(), public.medicyn_pendientes(), public.medicyn_vincular(text, bigint, text),
+  public.medicyn_buscar_catalogo(text) to authenticated;
