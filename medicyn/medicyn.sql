@@ -475,13 +475,22 @@ begin
         'stock', c.stock, 'activo', c.activo,
         'alt_calculado', eq.calculado_en, 'sin_anmat', eq.sin_anmat,
         'exactas', eq.exactas, 'exactas_stock', eq.exactas_stock,
-        'verificar', eq.verificar, 'verificar_stock', eq.verificar_stock)
+        'verificar', eq.verificar, 'verificar_stock', eq.verificar_stock,
+        -- para el desglose por droga: qué presentación exacta es (concentración y forma)
+        'conc_ab', kk.conc_ab, 'abbr_ab', kk.abbr_ab, 'lib_ab', kk.lib_ab, 'familia', kk.familia,
+        'formula', kk.formula, 'unid_envase', kk.unidades, 'anmat_problema', kk.anmat_problema)
         order by p.fila), '[]'::jsonb),
       'fuente', (select min(fuente) from medicyn_padron),
       'armado', now())
     from medicyn_padron p
     left join medicyn_producto mp on mp.producto_texto = p.producto_texto
     left join catalogo c on c.id = mp.catalogo_id
+    left join (
+      -- la clave de cada producto vinculado, una sola vez por producto
+      select k.id, k.conc_ab, k.abbr_ab, k.lib_ab, k.familia, k.formula, k.unidades, k.anmat_problema
+        from medicyn_clave_v k
+       where k.id in (select catalogo_id from medicyn_producto where catalogo_id is not null)
+    ) kk on kk.id = mp.catalogo_id
     left join lateral (
       select s.calculado_en, s.sin_anmat,
              count(*) filter (where e.nivel = 'exacta')                        as exactas,
