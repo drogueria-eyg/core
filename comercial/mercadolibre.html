@@ -231,6 +231,14 @@ const MESES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto"
 function soloActivas(){ return localStorage.getItem("eyg_ml_solo_activas")!=="0"; }
 function pubActiva(id){ const p=(D.pubs||[]).find(q=>q.id===id); return !!p && p.estado==="active"; }
 function pubVisible(id){ return !soloActivas() || D.pubs===null || pubActiva(id); }
+/* Competencia y Motor: la foto sólo trae publicaciones de catálogo activas, así que casi nunca hay nada
+   que esconder. Se dice explícito para que se vea que el interruptor también vale acá. */
+function avisoSoloAct(nOcultas){
+  if(!D.pubs || !D.pubs.length) return "";
+  const nPaus = D.pubs.filter(p=>p.estado!=="active").length;
+  if(!soloActivas()) return nPaus ? `<p class="ocultas">Se están mostrando también las pausadas o inactivas (si tuvieran foto de competencia).</p>` : "";
+  return `<p class="ocultas">Sólo activas${nOcultas?`: ${nOcultas} pausada${nOcultas===1?"":"s"} oculta${nOcultas===1?"":"s"}`:""}. ${nPaus&&!nOcultas?`Las ${nPaus} pausadas o inactivas de la cuenta no aparecen acá: la foto de la competencia sólo mira publicaciones de catálogo activas.`:""}</p>`;
+}
 function botonSoloAct(){
   if(!D.pubs || !D.pubs.length) return "";
   const n = D.pubs.filter(p=>p.estado!=="active").length, on = soloActivas();
@@ -510,6 +518,7 @@ function conReal(L){
     const x = v.liq ? R[v.pack_key] : null;
     v.real = x || null;
     v.gananciaReal = x ? r2(v.ganancia - x.imp - x.aparte - x.publi) : null;
+    v.restoReal = x ? r2(x.imp + x.aparte + x.publi) : null;   // percepciones + publicidad + cargos del período de esta venta
     v.margenReal = (x && v.precio) ? v.gananciaReal/v.precio : null;
   }
   return L;
@@ -523,13 +532,18 @@ const tipReal = v => v.real ? `Margen real ${pctTxt(v.gananciaReal,v.precio)} ($
 const leyendaMargen = () => `<div class="mgley" title="Margen real de cada venta: lo que deposita ML menos el costo, las percepciones, la publicidad de su publicación y los cargos del período, sobre lo que pagó el comprador">Margen real: ${ESCALA_MG.map(e=>`<span class="bmr ${e[2]}">${e[3]}</span>`).join("")}</div>`;
 /* Por publicación: lo que vendió en el período. Los montos de cada venta se reparten entre
    sus publicaciones según lo que pesa cada una (unidades × precio unitario del período). */
+/* UNA SOLA GANANCIA EN TODO EL MÓDULO (11/12/2026, Diego: «en Motor el Tegaderm gana 0,8 y en Publicaciones
+   13,5: ¿cuál es el real? Siempre datos reales y coherentes»). La ganancia de cada publicación es la suma de
+   la GANANCIA REAL de sus ventas (conReal: depositado − costo − percepciones − publicidad − cargos del período).
+   «queda» (depositado − costo) queda sólo como paso intermedio del detalle. */
 function pubsCalc(VC){
+  conReal(VC);
   const pu = {};   // precio unitario promedio del período, por publicación (de orders_daily_prod)
   const agP = {};
   for(const r of D.prod){ const a=(agP[r.item_id] ??= {u:0,f:0,fee:0,t:r.title}); a.u+=+r.unidades||0; a.f+=+r.facturacion||0; a.fee+=+r.sale_fee||0; }
   for(const [k,a] of Object.entries(agP)) pu[k] = a.u ? a.f/a.u : 0;
   const ag = {};
-  const nuevo = (id,t)=>({id, titulo:t, ventas:0, unidades:0, precio:0, cargos:0, recibe:0, costo:0, ganancia:0, pendientes:0, sinCosto:0});
+  const nuevo = (id,t)=>({id, titulo:t, ventas:0, unidades:0, precio:0, cargos:0, recibe:0, costo:0, queda:0, resto:0, ganancia:0, precioLiq:0, pendientes:0, sinCosto:0});
   for(const v of VC){
     const its = v.items||[]; let tot=0;
     for(const it of its) tot += (+it.q||0)*(pu[it.id]||1);
@@ -538,14 +552,14 @@ function pubsCalc(VC){
       const a = (ag[it.id] ??= nuevo(it.id, it.t));
       const k = costoVenta(v, it);
       a.ventas += 1; a.unidades += +it.q||0; a.precio += w*(+v.precio||0);
-      if(v.liq){ a.cargos += w*v.cargos; a.recibe += w*v.recibe; a.costo += k.total; a.ganancia += w*v.recibe - k.total; }
+      if(v.liq){ a.cargos += w*v.cargos; a.recibe += w*v.recibe; a.costo += k.total; a.queda += w*v.recibe - k.total; a.resto += w*(+v.restoReal||0); a.precioLiq += w*(+v.precio||0); }
       else a.pendientes += 1;
       a.sinCosto += k.falta;
     }
   }
   const lista = (D.pubs||[]).map(p=>{ const a = ag[p.id] || nuevo(p.id, p.titulo); return Object.assign({}, a, {pub:p, titulo:p.titulo, c:costoItem(p.id)}); });
   for(const [id,a] of Object.entries(ag)) if(!(D.pubs||[]).some(p=>p.id===id)) lista.push(Object.assign({}, a, {pub:null, c:costoItem(id)}));
-  for(const x of lista){ for(const k of ["precio","cargos","recibe","costo","ganancia"]) x[k]=r2(x[k]); x.margen = x.precio ? x.ganancia/x.precio : null; }
+  for(const x of lista){ x.ganancia = x.queda - x.resto; for(const k of ["precio","cargos","recibe","costo","queda","resto","ganancia","precioLiq"]) x[k]=r2(x[k]); x.margen = x.precioLiq ? x.ganancia/x.precioLiq : null; x.margenX = x.precio ? x.ganancia/x.precio : null; }
   return lista;
 }
 /* Costo del motor de lo vendido en el período (para el Resumen), por unidades de orders_daily_prod */
@@ -753,8 +767,8 @@ function topPubs(){
   if(D.pubs===null) return `<div class="cargando">Esperando las publicaciones…</div>`;
   const L = pubsCalc(ventasCalc()).filter(x=>x.ventas>0).sort((a,b)=>b.ganancia-a.ganancia);
   if(!L.length) return `<div class="vacio">Sin ventas en el período.</div>`;
-  return `<div class="tw"><table class="t"><thead><tr><th title="La publicación de Mercado Libre">Publicación</th><th class="n" title="Unidades vendidas en el período">Unid.</th><th class="n" title="Lo que pagaron los compradores">Vendido</th><th class="n" title="Lo que deposita ML menos el costo del lote vendido. Sólo ventas ya liquidadas.">Ganancia</th><th class="n" title="Ganancia sobre lo vendido">Margen</th></tr></thead><tbody>
-    ${L.map(x=>`<tr class="fila" data-pub="${esc(x.id)}"><td class="tit">${esc(x.titulo)}${x.pub&&x.pub.estado==="active"?"":`<div class="tags">${estadoPill(x.pub)}</div>`}</td><td class="n">${x.unidades}</td><td class="n">${money(x.precio)}</td><td class="n ${x.ganancia<0?"neg":""}">${money(x.ganancia)}${x.sinCosto?"<br>"+costoPill(x.c):""}${x.c.revisar?`<br><span class="pill warn" title="El título dice ${x.c.sug} por publicación: si Odoo lleva el costo por unidad, falta el factor">¿factor ${x.c.sug}?</span>`:""}</td><td class="n">${x.margen==null?"—":pctTxt(x.ganancia,x.precio)}</td></tr>`).join("")}
+  return `<div class="tw"><table class="t"><thead><tr><th title="La publicación de Mercado Libre">Publicación</th><th class="n" title="Unidades vendidas en el período">Unid.</th><th class="n" title="Lo que pagaron los compradores">Vendido</th><th class="n" title="Ganancia real: lo que deposita ML menos el costo del lote vendido, las percepciones, la publicidad de la publicación y los cargos del período. Sólo ventas ya liquidadas.">Ganancia real</th><th class="n" title="Ganancia real sobre lo vendido">Margen real</th></tr></thead><tbody>
+    ${L.map(x=>`<tr class="fila" data-pub="${esc(x.id)}"><td class="tit">${esc(x.titulo)}${x.pub&&x.pub.estado==="active"?"":`<div class="tags">${estadoPill(x.pub)}</div>`}</td><td class="n">${x.unidades}</td><td class="n">${money(x.precio)}</td><td class="n ${x.ganancia<0?"neg":""}">${money(x.ganancia)}${x.sinCosto?"<br>"+costoPill(x.c):""}${x.c.revisar?`<br><span class="pill warn" title="El título dice ${x.c.sug} por publicación: si Odoo lleva el costo por unidad, falta el factor">¿factor ${x.c.sug}?</span>`:""}</td><td class="n">${x.margen==null?"—":badgeMargen(x.ganancia,x.precioLiq)}</td></tr>`).join("")}
   </tbody></table></div>`;
 }
 function cascada(c, g){
@@ -803,9 +817,9 @@ function pintarVentas(cu, R){
     </div>
     ${leyendaMargen()}
     <div class="card"><div class="tw"><table class="t">
-      <thead><tr>${th("fecha","Fecha","Fecha y hora de la venta (Argentina)")}${th("titulo","Venta","Qué se vendió. Una fila = una compra completa (si el comprador llevó varias cosas juntas, van en la misma fila)")}${th("unidades","Unid.","Unidades de la venta",1)}${th("precio","Precio","Lo que pagó el comprador",1)}${th("cargos","Descuentos ML","Todo lo que descontó Mercado Libre / Mercado Pago: comisión, costo fijo, cuotas, envío, retenciones",1)}${th("recibe","Recibimos","Lo que deposita Mercado Pago (el reintegro Flex no se suma)",1)}${th("costo","Costo","Unidades × costo del motor de precios",1)}${th("ganancia","Te queda","Recibimos − Costo",1)}${th("margenReal","Margen real","Te queda − percepciones de IVA e IIBB, publicidad de su publicación y cargos del período, sobre lo que pagó el comprador. Pasá el mouse por cada badge para ver la cuenta",1)}</tr></thead>
-      <tbody>${L.length? L.map(v=>filaVenta(v)).join("") : `<tr><td colspan="9" class="vacio">No hay ventas con ese filtro.</td></tr>`}</tbody>
-      ${L.length?`<tfoot><tr><td colspan="3">${L.length} ventas</td><td class="n">${money(T.precio)}</td><td class="n" title="Sólo ventas liquidadas">${money(-T.cargos)}</td><td class="n">${money(T.recibe)}</td><td class="n">${money(-T.costo)}</td><td class="n ${T.gan<0?"neg":""}">${money(T.gan)}</td><td class="n">${badgeMargen(T.precioLiq?r2(T.real):null, T.precioLiq, "Margen real de las ventas liquidadas de la lista: "+money(r2(T.real))+" sobre "+money(T.precioLiq))}</td></tr></tfoot>`:""}
+      <thead><tr>${th("fecha","Fecha","Fecha y hora de la venta (Argentina)")}${th("titulo","Venta","Qué se vendió. Una fila = una compra completa (si el comprador llevó varias cosas juntas, van en la misma fila)")}${th("unidades","Unid.","Unidades de la venta",1)}${th("precio","Precio","Lo que pagó el comprador",1)}${th("cargos","Descuentos ML","Todo lo que descontó Mercado Libre / Mercado Pago: comisión, costo fijo, cuotas, envío, retenciones",1)}${th("recibe","Recibimos","Lo que deposita Mercado Pago (el reintegro Flex no se suma)",1)}${th("costo","Costo","Unidades × costo del motor de precios",1)}${th("restoReal","Percep. y publ.","Percepciones de IVA e IIBB, publicidad de su publicación y cargos que ML factura aparte: la parte de esta venta de lo que se paga en el período",1)}${th("gananciaReal","Ganancia real","Recibimos − Costo − Percepciones y publicidad. Es la misma ganancia de Publicaciones, del Resumen y del margen del Motor",1)}${th("margenReal","Margen real","Ganancia real sobre lo que pagó el comprador. Pasá el mouse por cada badge para ver la cuenta",1)}</tr></thead>
+      <tbody>${L.length? L.map(v=>filaVenta(v)).join("") : `<tr><td colspan="10" class="vacio">No hay ventas con ese filtro.</td></tr>`}</tbody>
+      ${L.length?`<tfoot><tr><td colspan="3">${L.length} ventas</td><td class="n">${money(T.precio)}</td><td class="n" title="Sólo ventas liquidadas">${money(-T.cargos)}</td><td class="n">${money(T.recibe)}</td><td class="n">${money(-T.costo)}</td><td class="n">${money(-r2(T.gan-T.real))}</td><td class="n ${T.real<0?"neg":""}">${money(r2(T.real))}</td><td class="n">${badgeMargen(T.precioLiq?r2(T.real):null, T.precioLiq, "Margen real de las ventas liquidadas de la lista: "+money(r2(T.real))+" sobre "+money(T.precioLiq))}</td></tr></tfoot>`:""}
     </table></div></div>
     <p style="font-size:12px;color:var(--gris);margin-top:10px">Los totales de descuentos, recibido, costo y ganancia suman sólo las ventas ya liquidadas por ML. Tocá una venta para ver su cuenta al centavo.</p>${(ST.fV==="todas"&&!ST.qV.trim())?puenteResumen():""}`;
   const qi=document.getElementById("qV"); qi.oninput=EYG.debounce(e=>{ ST.qV=qi.value; pintarVentas(cu,R); const n=document.getElementById("qV"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
@@ -821,9 +835,9 @@ function filaVenta(v){
   const it = v.items||[];
   const titulo = esc(it[0]?it[0].t:"—") + (it.length>1?` <small>+ ${it.length-1} producto${it.length>2?"s":""} más</small>`:"");
   let h = `<tr class="fila" data-id="${esc(v.pack_key)}"><td style="white-space:nowrap">${fecha}</td><td class="tit">${titulo}${v.sinCosto?`<div class="tags"><span class="pill warn" title="Alguna publicación de esta venta no tiene producto de Odoo vinculado: su costo no se descuenta">sin costo</span></div>`:""}</td><td class="n">${v.unidades}</td><td class="n">${money(v.precio)}</td>`;
-  if(v.liq) h += `<td class="n">${money(-v.cargos)}</td><td class="n">${money(v.recibe)}</td><td class="n">${money(-v.costo)}</td><td class="n ${v.ganancia<0?"neg":""}">${money(v.ganancia)}</td><td class="n">${badgeMargen(v.gananciaReal, v.precio, tipReal(v))}</td></tr>`;
-  else h += `<td colspan="3" class="n"><span class="pill neu" title="Mercado Libre todavía no liquidó esta venta (suele tardar unos días): los descuentos y lo que deposita aparecen cuando paga">sin liquidar</span></td><td class="n">—</td><td class="n">${badgeMargen(null)}</td></tr>`;
-  if(ab) h += `<tr class="det"><td colspan="9">${detalleVenta(v)}</td></tr>`;
+  if(v.liq) h += `<td class="n">${money(-v.cargos)}</td><td class="n">${money(v.recibe)}</td><td class="n">${money(-v.costo)}</td><td class="n">${v.restoReal!=null?money(-v.restoReal):"—"}</td><td class="n ${v.gananciaReal<0?"neg":""}">${v.gananciaReal!=null?money(v.gananciaReal):"—"}</td><td class="n">${badgeMargen(v.gananciaReal, v.precio, tipReal(v))}</td></tr>`;
+  else h += `<td colspan="4" class="n"><span class="pill neu" title="Mercado Libre todavía no liquidó esta venta (suele tardar unos días): los descuentos y lo que deposita aparecen cuando paga">sin liquidar</span></td><td class="n">—</td><td class="n">${badgeMargen(null)}</td></tr>`;
+  if(ab) h += `<tr class="det"><td colspan="10">${detalleVenta(v)}</td></tr>`;
   return h;
 }
 function detalleVenta(v){
@@ -843,7 +857,7 @@ function detalleVenta(v){
     ${L("− Otros cargos de Mercado Pago",-otros)}
     <div class="tot">= Neto que deposita Mercado Pago</div><div class="m tot">${money(v.neto)}</div>
     <div>− Costo (motor de precios)</div><div class="m">${money(-v.costo)}</div>
-    <div class="tot">= Te queda</div><div class="m tot ${v.ganancia<0?"neg":""}">${money(v.ganancia)} <small style="color:var(--gris2)">(${pctTxt(v.ganancia,v.precio)})</small></div>
+    <div class="tot">= Depositado menos costo</div><div class="m tot ${v.ganancia<0?"neg":""}">${money(v.ganancia)}</div>
     ${v.real?`<div title="Percepciones de IVA (RG 5319) e Ingresos Brutos que ML cobra en su factura: la cuenta no está inscripta y no las recupera. Se reparten por lo vendido">− Percepciones (parte de esta venta)</div><div class="m">${money(-v.real.imp)}</div>
     ${(+v.real.publi)?`<div title="Publicidad de esta publicación en el período, repartida por unidad vendida">− Publicidad (parte de esta venta)</div><div class="m">${money(-v.real.publi)}</div>`:""}
     ${(+v.real.aparte)?`<div title="Cargos que ML factura aparte (y Full) en el período, repartidos por lo vendido">− Cargos del período (parte de esta venta)</div><div class="m">${money(-v.real.aparte)}</div>`:""}
@@ -868,7 +882,7 @@ function pintarPubs(cu, R){
   const o=ST.ordP; const val=(x,k)=> k==="precioHoy"? (x.pub?x.pub.precio:null) : k==="stock"?(x.pub?x.pub.stock:null) : k==="visitas"?(x.pub?x.pub.visitas_30d:null) : k==="costoU"? x.c.unit : x[k];
   L.sort((a,b)=>{ const x=val(a,o.k), y=val(b,o.k); return (x==null)-(y==null) || (typeof x==="string"? x.localeCompare(y): (x-y))*o.d; });
   const cnt = k=>todas.filter(F[k]).length;
-  const T = L.reduce((t,x)=>{ t.u+=x.unidades; t.p+=x.precio; t.c+=x.costo; t.g+=x.ganancia; t.r+=x.recibe; return t; },{u:0,p:0,c:0,g:0,r:0});
+  const T = L.reduce((t,x)=>{ t.u+=x.unidades; t.p+=x.precio; t.c+=x.costo; t.g+=x.ganancia; t.r+=x.recibe; t.pl+=x.precioLiq; return t; },{u:0,p:0,c:0,g:0,r:0,pl:0});
   const th=(k,t,tip,n)=>`<th class="ord ${n?"n":""}" data-o="${k}" title="${esc(tip)} (tocá para ordenar)">${t}${o.k===k?(o.d<0?" ↓":" ↑"):""}</th>`;
   cu.innerHTML = `${avisoPubs()}${(D.pubsAvisos||[]).length?`<div class="nota aviso">${D.pubsAvisos.map(esc).join(" · ")}</div>`:""}
     <div class="tbar">
@@ -880,9 +894,9 @@ function pintarPubs(cu, R){
     </div>
     ${SA&&ocul.length?`<p class="ocultas">${ocul.length} pausada${ocul.length===1?"":"s"} o inactiva${ocul.length===1?"":"s"} oculta${ocul.length===1?"":"s"}${oculVend.length?` (${oculVend.length} vendi${oculVend.length===1?"ó":"eron"} ${money(oculVend.reduce((t,x)=>t+x.precio,0))} en el período: siguen contando en Resumen y Ventas)`:""} · <a class="verOcultas">mostrarlas</a></p>`:""}
     <div class="card"><div class="tw"><table class="t">
-      <thead><tr><th></th>${th("titulo","Publicación","Título en ML, estado y producto de Odoo vinculado")}${th("precioHoy","Precio hoy","Precio publicado hoy en ML",1)}${th("stock","Stock ML","Unidades disponibles en la publicación",1)}${th("visitas","Visitas 30 d","Visitas de los últimos 30 días",1)}${th("unidades","Unid.","Unidades vendidas en el período",1)}${th("precio","Vendido","Lo que pagaron los compradores en el período",1)}${th("costoU","Costo u.","Costo del motor por unidad vendida en ML",1)}${th("ganancia","Ganancia","Lo recibido de ML menos el costo (sólo ventas liquidadas)",1)}${th("margen","Margen","Ganancia sobre lo vendido",1)}</tr></thead>
+      <thead><tr><th></th>${th("titulo","Publicación","Título en ML, estado y producto de Odoo vinculado")}${th("precioHoy","Precio hoy","Precio publicado hoy en ML",1)}${th("stock","Stock ML","Unidades disponibles en la publicación",1)}${th("visitas","Visitas 30 d","Visitas de los últimos 30 días",1)}${th("unidades","Unid.","Unidades vendidas en el período",1)}${th("precio","Vendido","Lo que pagaron los compradores en el período",1)}${th("costoU","Costo u.","Costo del motor por unidad vendida en ML",1)}${th("ganancia","Ganancia real","Lo recibido de ML menos el costo, las percepciones, la publicidad de la publicación y los cargos del período (sólo ventas liquidadas). Es la misma cuenta de Ventas, del Resumen y del Motor",1)}${th("margen","Margen real","Ganancia real sobre lo vendido (ventas liquidadas)",1)}</tr></thead>
       <tbody>${L.length? L.map(x=>filaPub(x)).join("") : `<tr><td colspan="10" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
-      ${L.length?`<tfoot><tr><td></td><td>${L.length} publicaciones</td><td></td><td></td><td></td><td class="n">${T.u}</td><td class="n">${money(T.p)}</td><td></td><td class="n ${T.g<0?"neg":""}">${money(T.g)}</td><td class="n">${pctTxt(T.g,T.p)}</td></tr></tfoot>`:""}
+      ${L.length?`<tfoot><tr><td></td><td>${L.length} publicaciones</td><td></td><td></td><td></td><td class="n">${T.u}</td><td class="n">${money(T.p)}</td><td></td><td class="n ${T.g<0?"neg":""}">${money(T.g)}</td><td class="n">${badgeMargen(T.pl?r2(T.g):null,T.pl)}</td></tr></tfoot>`:""}
     </table></div></div>${(ST.fP==="vendieron"||ST.fP==="todas")&&!ST.qP.trim()&&!oculVend.length?puenteResumen():""}`;
   cu.querySelectorAll(".verOcultas").forEach(a=>a.onclick=()=>{ localStorage.setItem("eyg_ml_solo_activas","0"); pintar(); });
   const qi=document.getElementById("qP"); qi.oninput=EYG.debounce(()=>{ ST.qP=qi.value; pintarPubs(cu,R); const n=document.getElementById("qP"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
@@ -969,13 +983,42 @@ function reglaDe(x){
 const FIJO_TRAMOS = [[33000,0],[24000,3320],[15000,2740],[0,1330]];
 const tramoDe = p => FIJO_TRAMOS.findIndex(([d])=>p>=d);
 const ENVIO_EST = 7290;   // envío gratis más barato visto en la cuenta: se usa si la foto no trae el de la publicación
+/* Tasas REALES del período cargado (11/12/2026): las mismas que usa conReal para la ganancia real de cada
+   venta. Así el margen que proyecta el Motor (y Competencia) se calcula igual que el real de lo vendido:
+   impuestos = percepciones + retenciones medidas; cargos aparte + Full medidos; publicidad = la de ESA
+   publicación sobre lo que vendió + la que no es de ninguna publicación con ventas, repartida.
+   Sin ventas liquidadas en el período, se usan los parámetros de la cuenta (regla general). */
+let _tasas = null;
+function tasasReales(){
+  if(!D.g || D.cargando || !D.ventas) return null;
+  if(_tasas && _tasas.g===D.g && _tasas.v===D.ventas) return _tasas.t;
+  let t = null;
+  try{
+    const B = baseResumen(), g = D.g;
+    if(B.ventas > 0 && B.liq.length >= 5){
+      const gasto = {}; for(const p of ((g.marketing||{}).publicaciones||[])) gasto[p.itemId] = (gasto[p.itemId]||0) + (+p.gasto||0);
+      const uLiq = {}, vPub = {};
+      for(const v of B.liq){ const its = v.items||[], tq = its.reduce((a,i)=>a+(+i.q||0),0)||1; for(const it of its){ uLiq[it.id] = (uLiq[it.id]||0) + (+it.q||0); vPub[it.id] = (vPub[it.id]||0) + (+v.precio||0)*(+it.q||0)/tq; } }
+      let pubAsig = 0; for(const id in gasto) if(uLiq[id]) pubAsig += gasto[id];
+      const resto = (B.publi - pubAsig)/B.ventas*100;
+      t = { imp:(B.impPeriodo + B.ret)/B.ventas*100, aparte:(B.aparte + B.full)/B.ventas*100, pubCuenta:B.publi/B.ventas*100,
+            pubDe: id => resto + ((gasto[id] && uLiq[id] && vPub[id]) ? gasto[id]/vPub[id]*100 : 0), label:(rango().label||"el período") };
+    }
+  }catch(e){ t = null; }
+  _tasas = { g:D.g, v:D.ventas, t };
+  return t;
+}
+function tasasDe(x){
+  const P = paramsCuenta(), T = tasasReales();
+  return T ? { imp:T.imp, pub:T.pubDe(x.item_id), aparte:T.aparte, real:true } : { imp:P.imp, pub:P.pub, aparte:P.aparte, real:false };
+}
 function margenA(p, x, costo){
   const P = paramsCuenta(), cg = x.cargos_hoy||{}, p0 = +x.precio_venta||+x.precio||p;
   const fijo = (tramoDe(p)===tramoDe(p0) && cg.fijo!=null) ? +cg.fijo : FIJO_TRAMOS[tramoDe(p)][1];
   const ml = p*(+cg.pct||0)/100 + fijo;   // pct ya incluye las cuotas de Premium
   const envEst = p>=P.umbral && !(+x.envio_costo>0);
   const env = p>=P.umbral ? (+x.envio_costo>0 ? +x.envio_costo : ENVIO_EST) : 0;
-  const imp = p*P.imp/100, pub = p*P.pub/100, ap = p*P.aparte/100;
+  const TX = tasasDe(x), imp = p*TX.imp/100, pub = p*TX.pub/100, ap = p*TX.aparte/100;
   const gan = costo==null ? null : p - ml - env - imp - pub - ap - costo;
   return { p, ml, fijo, env, envEst, imp, pub, ap, gan, m: (gan==null || !p) ? null : gan/p };
 }
@@ -984,7 +1027,7 @@ const _precioPara = new Map();
 function precioPara(x, costo, mPct){
   if(costo==null || mPct==null) return null;
   const P = paramsCuenta(), cg = x.cargos_hoy||{};
-  const key = [x.item_id, costo, mPct, x.precio_venta, cg.pct, cg.fijo, x.envio_costo, P.imp, P.pub, P.aparte, P.umbral].join("|");
+  const TX = tasasDe(x), key = [x.item_id, costo, mPct, x.precio_venta, cg.pct, cg.fijo, x.envio_costo, TX.imp, TX.pub, TX.aparte, P.umbral].join("|");
   if(_precioPara.has(key)) return _precioPara.get(key);
   const m = mPct/100, hasta = Math.max(400000, costo*6);
   let res = null;
@@ -1122,6 +1165,7 @@ function pintarComp(cu){
       <div class="chips">${[["todas","Todas"],["perdiendo","Perdiendo"],["accion","Se pueden ganar"],["decidir","A decidir"],["noconv","No conviene"],["ganando","Ganando"],["bajo","Ganando con margen bajo"],["cambios","Cambios en 24 h"],["sincosto","Revisar costo"]].map(([k,t])=>`<button class="chip ${ST.fC===k?"on":""}" data-f="${k}">${t} (${cnt(k)})</button>`).join("")}</div>
       <button class="btn" id="csvC" style="margin-left:auto">Descargar Excel</button>
     </div>
+    ${avisoSoloAct(C.filas.length - todas.length)}
     <div class="card"><div class="tw"><table class="t comp">
       <thead><tr>${th("titulo","Publicación","Título, estado contra la competencia y producto de Odoo")}${th("venta","Precio hoy","Lo que paga hoy el comprador",1)}${th("ganar","Para ganar","Precio al que ML pone primera a la publicación (price_to_win)",1)}<th class="n" title="Precio del que gana hoy y las ventajas que tiene">Gana hoy</th>${th("costo","Costo","Costo de hoy en Odoo (motor de precios, con IVA) por las unidades que trae la publicación",1)}${th("mHoy","Margen hoy","Ganancia sobre el precio de hoy",1)}${th("mGanar","Margen al ganar","Ganancia sobre el precio para ganar",1)}${th("orden","Qué hacer","Recomendación y la regla que se aplicó")}</tr></thead>
       <tbody>${L.length? L.map(filaComp).join("") : `<tr><td colspan="8" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
@@ -1245,6 +1289,9 @@ function pintarMotor(cu){
   const C = D.comp; if(!C.ts){ cu.innerHTML = `<div class="nota">Todavía no hay ninguna foto de la competencia. Se toma sola cada 30 minutos.</div>`; return; }
   const P = paramsCuenta();
   const todas = C.filas.filter(f=>pubVisible(f.item_id)).map(calcComp).map(r=>Object.assign(r, { ac: accionMotor(r), lsug: null })); todas.forEach(r=>r.lsug = listaSugerida(r));
+  // margen REAL de lo vendido en el período, por publicación (la misma ganancia de Publicaciones)
+  const VR = {}; if(D.g && !D.cargando && D.ventas) for(const x of pubsCalc(ventasCalc())) if(x.precioLiq>0) VR[x.id] = x;
+  todas.forEach(r=>{ const v = VR[r.x.item_id]; r.vend = v || null; r.mVend = v ? v.ganancia/v.precioLiq : null; });
   ST.fM ??= "todas"; ST.qM ??= ""; ST.ordM ??= {k:"accion", d:1};
   const ORD_AC = { subir:1, bajar:2, promo:3, tantear:4, costo:5, mantener:6, nada:7 };
   const F = { todas:()=>true, subir:r=>r.ac.k==="subir", bajar:r=>r.ac.k==="bajar"||r.ac.k==="promo", tantear:r=>r.ac.k==="tantear", mantener:r=>r.ac.k==="mantener", costo:r=>r.ac.k==="costo"||r.ac.k==="nada", gancho:r=>r.RG.rol==="gancho", volumen:r=>r.RG.rol==="volumen", margen:r=>r.RG.rol==="margen", zona:r=>!!r.zm };
@@ -1256,7 +1303,7 @@ function pintarMotor(cu){
   // termostato: margen real del período cargado contra la meta de la cuenta
   let termo = `<div class="sub">cargá un período en Resumen para compararlo</div>`, termoV = "—", termoCl = "";
   if(D.g && !D.cargando && typeof baseResumen==="function"){ try{ const B = baseResumen(); if(B.ventas>0){ const m = B.gan/B.ventas*100; termoV = pctN(m); termoCl = m < P.meta ? "neg" : "t";
-    const imp = B.impPeriodo/B.ventas*100, pub = B.publi/B.ventas*100, ap = (B.aparte+B.full)/B.ventas*100;
+    const imp = (B.impPeriodo+B.ret)/B.ventas*100, pub = B.publi/B.ventas*100, ap = (B.aparte+B.full)/B.ventas*100;   // impuestos = percepciones + retenciones (las dos se van)
     termo = `<div class="sub">meta ${pctN(P.meta)} · ${m < P.meta-0.5 ? "debajo: el motor subiría 1 punto los mínimos de gancho y volumen" : m > P.meta+3 ? "arriba: se pueden permitir descuentos más profundos" : "en la meta"}</div>`;
     window._medido = { imp, pub, ap }; } }catch(e){} }
   const med = window._medido;
@@ -1264,11 +1311,11 @@ function pintarMotor(cu){
   const kpi=(k,lb,v,sub,cl)=>`<div class="kpi" ${k?`data-f="${k}"`:""}><div class="lb">${lb}</div><div class="vl ${cl||""}">${v}</div>${sub}</div>`;
   const hace = Math.round((Date.now()-new Date(C.ts).getTime())/60000);
   cu.innerHTML = `
-    <div class="nota"><b>Fase 0: el motor calcula y sugiere; no cambia ningún precio en Mercado Libre.</b> Foto de hace ${hace<1?"menos de un minuto":hace+" min"}. Para cada publicación: el <b>piso</b> (precio más bajo que deja el margen mínimo de su rol), el <b>objetivo</b>, la <b>lista</b> con el descuento visible y qué haría el motor. Margen = ganancia sobre el precio después de comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos que la cuenta no recupera (${pctN(P.imp)}), publicidad (${pctN(P.pub)}), cargos aparte (${pctN(P.aparte)}) y el costo de hoy en Odoo.
+    <div class="nota"><b>Fase 0: el motor calcula y sugiere; no cambia ningún precio en Mercado Libre.</b> Foto de hace ${hace<1?"menos de un minuto":hace+" min"}. Para cada publicación: el <b>piso</b> (precio más bajo que deja el margen mínimo de su rol), el <b>objetivo</b>, la <b>lista</b> con el descuento visible y qué haría el motor. ${(()=>{ const T = tasasReales(); return T ? `Margen = la misma cuenta de la ganancia real de Ventas y Publicaciones, al precio y costo de hoy: comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos que se van medidos en ${esc(T.label)} (${pctN(T.imp)}: percepciones + retenciones), cargos aparte (${pctN(T.aparte)}), la publicidad de cada publicación y el costo de hoy en Odoo. La columna <b>Vendido</b> es el margen real de lo que ya se vendió en el período. Si Vendido y Precio hoy no coinciden es por algo concreto: cambió el precio, el costo del lote vendido no es el de hoy, ML cobró menos comisión en alguna promoción, o la retención no se aplicó en todas las ventas (hoy se proyecta con el promedio de la cuenta).` : `Margen = comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos (${pctN(P.imp)}), publicidad (${pctN(P.pub)}), cargos aparte (${pctN(P.aparte)}) y el costo de hoy en Odoo: los parámetros de la cuenta, porque el período cargado no tiene ventas suficientes para medir.`; })()}
       <span style="display:inline-flex;gap:6px;margin-left:6px"><button class="btn" id="verReglasM" style="padding:3px 10px;font-size:12px">Ver todas las reglas</button></span></div>
     <div class="kpis" style="margin-bottom:16px">
       ${kpi("","Margen real del período", termoV, termo, termoCl)}
-      ${kpi("","Parámetros", pctN(P.imp+P.pub+P.aparte), `<div class="sub">impuestos ${pctN(P.imp)} + publicidad ${pctN(P.pub)} + aparte ${pctN(P.aparte)}${med?` · medido en el período: ${pctN(med.imp)} + ${pctN(med.pub)} + ${pctN(med.ap)}`:""}</div>`)}
+      ${med?kpi("","Lo que se va (medido)", pctN(med.imp+med.pub+med.ap), `<div class="sub">impuestos ${pctN(med.imp)} + publicidad ${pctN(med.pub)} + aparte ${pctN(med.ap)} sobre lo vendido en el período · parámetros si no hay ventas: ${pctN(P.imp)} + ${pctN(P.pub)} + ${pctN(P.aparte)}</div>`):kpi("","Parámetros", pctN(P.imp+P.pub+P.aparte), `<div class="sub">impuestos ${pctN(P.imp)} + publicidad ${pctN(P.pub)} + aparte ${pctN(P.aparte)}</div>`)}
       ${kpi("subir","Subir", cnt("subir"), `<div class="sub">por debajo del piso o del objetivo</div>`, cnt("subir")?"neg":"")}
       ${kpi("bajar","Bajar o entrar en promo", cnt("bajar"), `<div class="sub">se gana respetando el piso</div>`)}
       ${kpi("tantear","Tantear suba", cnt("tantear"), `<div class="sub">ganando: probar +1 %</div>`, "t")}
@@ -1279,9 +1326,10 @@ function pintarMotor(cu){
       <div class="chips">${[["todas","Todas"],["subir","Subir"],["bajar","Bajar / promo"],["tantear","Tantear suba"],["mantener","Mantener"],["zona","Pasando un corte"],["costo","Revisar"],["gancho","Gancho"],["volumen","Volumen"],["margen","Margen"]].map(([k,t])=>`<button class="chip ${ST.fM===k?"on":""}" data-f="${k}">${t} (${cnt(k)})</button>`).join("")}</div>
       <button class="btn" id="csvM" style="margin-left:auto">Descargar Excel</button>
     </div>
+    ${avisoSoloAct(C.filas.length - todas.length)}
     <div class="card"><div class="tw"><table class="t comp">
-      <thead><tr>${th("titulo","Publicación","Título, rol y producto de Odoo")}${th("costo","Costo","Costo de hoy en Odoo por las unidades de la publicación",1)}${th("venta","Precio hoy","Lo que paga hoy el comprador y el margen que deja",1)}${th("ganar","Para ganar","Precio al que ML la pone primera y el margen que dejaría",1)}${th("pMin","Piso","Precio más bajo que deja el margen mínimo del rol",1)}${th("pObj","Objetivo","Precio que deja el margen objetivo del rol",1)}${th("lsug","Lista","Precio de lista sugerido: el objetivo con el descuento visible arriba",1)}${th("accion","Qué haría el motor","Sugerencia (fase 0: no se aplica sola)")}</tr></thead>
-      <tbody>${L.length? L.map(filaMotor).join("") : `<tr><td colspan="8" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
+      <thead><tr>${th("titulo","Publicación","Título, rol y producto de Odoo")}${th("costo","Costo","Costo de hoy en Odoo por las unidades de la publicación",1)}${th("mVend","Vendido","Margen REAL de lo que ya se vendió en el período (igual que en Ventas y Publicaciones), con el costo del lote vendido",1)}${th("venta","Precio hoy","Lo que paga hoy el comprador y el margen que dejaría hoy: la misma cuenta, al precio y costo de hoy",1)}${th("ganar","Para ganar","Precio al que ML la pone primera y el margen que dejaría",1)}${th("pMin","Piso","Precio más bajo que deja el margen mínimo del rol",1)}${th("pObj","Objetivo","Precio que deja el margen objetivo del rol",1)}${th("lsug","Lista","Precio de lista sugerido: el objetivo con el descuento visible arriba",1)}${th("accion","Qué haría el motor","Sugerencia (fase 0: no se aplica sola)")}</tr></thead>
+      <tbody>${L.length? L.map(filaMotor).join("") : `<tr><td colspan="9" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
     </table></div></div>
     <p style="font-size:12px;color:var(--gris);margin-top:10px">Sólo publicaciones de catálogo (las que tienen foto de competencia). El costo es el de reponer (Odoo hoy); el margen real de lo ya vendido está en Ventas. El cargo fijo fuera del tramo de hoy y el envío gratis de las que hoy están debajo de ${money(P.umbral)} son estimados (${money(ENVIO_EST)}).</p>`;
   const qi=document.getElementById("qM"); qi.oninput=EYG.debounce(()=>{ ST.qM=qi.value; pintarMotor(cu); const n=document.getElementById("qM"); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250);
@@ -1300,6 +1348,7 @@ function filaMotor(r){
   return `<tr class="fila" data-id="${esc(x.item_id)}">
     <td class="tit"><a href="https://articulo.mercadolibre.com.ar/${esc(x.item_id.replace(/^MLA/,"MLA-"))}" target="_blank" rel="noopener">${esc(x.titulo)}</a><div class="tags"><span class="pill ${EST[0]}">${EST[1]}</span><span class="pill ${ROLC}" title="Rol ${esc(ROLES[r.RG.rol])}${r.RG.fRol==="automático"?" (automático: guantes o menos de $10.000 = gancho)":" (de la "+r.RG.fRol+")"}: ${esc(ROL_TXT[r.RG.rol]||"")}">${esc(ROLES[r.RG.rol])}${r.RG.fRol==="automático"?" · auto":""}</span>${x.tipo==="gold_pro"?`<span class="pill neu" title="Premium: comisión con cuotas sin interés incluida">Premium</span>`:""}</div>${r.c.pr?`<small>↳ ${esc(r.c.pr.display_name)}${r.c.factor!==1?" × "+r.c.factor:""}</small>`:""}</td>
     <td class="n co">${r.costo!=null?money(r.costo):costoPill(r.c)}</td>
+    <td class="n">${r.vend?badgeMargen(r.vend.ganancia, r.vend.precioLiq, `Real del período: ${r.vend.ventas} venta${r.vend.ventas===1?"":"s"}, ${r.vend.unidades} u., ganancia real ${money(r.vend.ganancia)} sobre ${money(r.vend.precioLiq)} vendidos`)+`<br><small style="color:var(--gris2)">${r.vend.unidades} u.</small>`:`<small style="color:var(--gris2)">sin ventas</small>`}</td>
     <td class="n">${money(r.venta)}${mg(r.gHoy,r.venta)}</td>
     <td class="n">${r.ganar!=null?money(r.ganar)+mg(r.gGanar,r.ganar):"—"}</td>
     <td class="n">${r.pMin!=null?money(r.pMin):"—"}<br><small style="color:var(--gris2)">${pctN(r.RG.min)}</small></td>
@@ -1327,7 +1376,7 @@ function filaPub(x){
     <td class="tit">${p?`<a href="${esc(p.link)}" target="_blank" rel="noopener" title="Abrir la publicación en Mercado Libre">${esc(x.titulo)}</a>`:esc(x.titulo)}<div class="tags">${soloActivas()&&p&&p.estado==="active"?"":estadoPill(p)}${x.pendientes?`<span class="pill neu" title="Ventas del período que ML todavía no liquidó: no entran en la ganancia">${x.pendientes} sin liquidar</span>`:""}</div>${odoo}</td>
     <td class="n">${p?money(p.precio):"—"}</td><td class="n">${p?p.stock:"—"}</td><td class="n">${p&&p.visitas_30d!=null?p.visitas_30d.toLocaleString("es-AR"):"—"}</td>
     <td class="n">${x.unidades||"—"}</td><td class="n">${x.precio?money(x.precio):"—"}</td><td class="n">${x.c.unit>0?money(x.c.unit):costoPill(x.c)}${x.c.revisar?`<br><span class="pill warn" title="El título dice que la publicación vende ${x.c.sug} unidades y el costo es de 1 unidad de Odoo (${money(x.c.base)}). Si es así, el costo real es ${money(x.c.base*x.c.sug)}. Tocá la fila → Cambiar vínculo para poner el factor.">¿factor ${x.c.sug}?</span>`:""}</td>
-    <td class="n ${x.ganancia<0?"neg":""}">${x.ventas?money(x.ganancia):"—"}</td><td class="n">${x.margen==null?"—":pctTxt(x.ganancia,x.precio)}</td></tr>`;
+    <td class="n ${x.ganancia<0?"neg":""}">${x.ventas?money(x.ganancia):"—"}</td><td class="n">${x.margen==null?"—":badgeMargen(x.ganancia,x.precioLiq)}</td></tr>`;
   if(ab) h += `<tr class="det"><td colspan="10">${detallePub(x)}</td></tr>`;
   return h;
 }
@@ -1356,7 +1405,9 @@ function detallePub(x){
       <div>− Descuentos de ML</div><div class="m">${money(-x.cargos)}</div>
       <div>= Recibido</div><div class="m">${money(x.recibe)}</div>
       <div>− Costo</div><div class="m">${money(-x.costo)}</div>
-      <div class="tot">= Ganancia</div><div class="m tot ${x.ganancia<0?"neg":""}">${money(x.ganancia)}</div>
+      <div>= Depositado menos costo</div><div class="m">${money(x.queda)}</div>
+      <div title="La parte de sus ventas de las percepciones de IVA e IIBB, la publicidad de esta publicación y los cargos que ML factura aparte">− Percepciones, publicidad y cargos del período</div><div class="m">${money(-x.resto)}</div>
+      <div class="tot">= Ganancia real</div><div class="m tot ${x.ganancia<0?"neg":""}">${money(x.ganancia)} ${badgeMargen(x.ganancia, x.precioLiq)}</div>
     </div>${x.pendientes?`<p style="font-size:12px;color:var(--gris)">${x.pendientes} venta(s) sin liquidar no entran en descuentos, recibido, costo ni ganancia.</p>`:""}` : "";
   return datos + costo + ventas;
 }
