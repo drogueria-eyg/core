@@ -29,6 +29,21 @@
   .filtros input[type=search]{flex:1 1 260px;min-width:220px;padding:10px 13px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:14px}
   .filtros select{padding:9px 10px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;background:#fff;max-width:240px}
   .filtros select.activo,.filtros input.activo{border-color:var(--teal-med);background:var(--agua)}
+  .filtros .busca{position:relative;flex:1 1 300px;min-width:240px;display:flex}
+  .filtros .busca input[type=search]{flex:1;min-width:0}
+  .sug{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:30;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.14);max-height:420px;overflow:auto;padding:4px 0}
+  .sug .gr{font-size:10.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--gris);padding:8px 12px 3px}
+  .sug .it{display:flex;justify-content:space-between;gap:10px;padding:7px 12px;cursor:pointer;font-size:13.5px}
+  .sug .it:hover,.sug .it.on{background:var(--agua)}
+  .sug .it .ex{color:var(--gris);font-size:12px}
+  .sug .it .cn{color:var(--gris);font-size:12px;white-space:nowrap}
+  .sug .nada{padding:10px 12px;color:var(--gris);font-size:13px}
+  .fchips{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .fchips[hidden]{display:none}
+  .fchip{display:inline-flex;align-items:center;gap:4px;background:var(--agua);border:1px solid var(--teal-med);color:var(--teal-deep);border-radius:999px;padding:3px 4px 3px 11px;font-size:12.5px;font-weight:700}
+  .fchip button{border:0;background:none;color:var(--teal-deep);font-size:16px;line-height:1;cursor:pointer;padding:0 5px}
+  .fchips .ayuda{font-size:12.5px;color:var(--warn)}
+  button.lnk{border:0;background:none;padding:0;font:inherit;color:var(--teal-deep);text-decoration:underline dotted;cursor:pointer;text-align:left}
   .filtros .lim{border:0;background:none;color:var(--teal);font:inherit;font-weight:700;font-size:13px;cursor:pointer;padding:6px}
   .resumen{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 2px 8px;font-size:12.5px;color:var(--gris);flex-wrap:wrap}
   .resumen b{color:var(--ink)}
@@ -129,7 +144,7 @@ const labFeo = n => /t\/a|troquel/i.test(n);
 const labNombre = nombres => Object.entries(nombres).sort((a, b) =>
   (labFeo(a[0]) - labFeo(b[0])) || ((a[0] === a[0].toUpperCase()) - (b[0] === b[0].toUpperCase())) || (b[1] - a[1]))[0][0]
   .replace(/\s*(T\/A|troquel anulado)\s*/ig, " ").trim();
-const F0 = () => ({q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", lab: ""});
+const F0 = () => ({q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", lab: "", droga: "", comp: "", prod: "", afil: ""});
 const S = {
   filas: [], fuente: "", vista: "afiliado", orden: {campo: "fila", dir: 1}, limite: 300,
   f: F0(),
@@ -153,9 +168,12 @@ async function cargar() {
     r.dias = diasHasta(r.hasta);
     r.disp = dispDe(r);
     r.labk = r.lab ? labKey(r.lab) : "";
-    r._b = norm([r.afiliado, r.nro, r.producto, r.nombre, r.droga, r.codigo, r.diagnostico, r.lab].join(" "));
+    r._t = [...new Set(palabras([r.afiliado, r.nro, r.producto, r.nombre, r.droga, r.codigo, r.diagnostico, r.lab].join(" ")))];
+    r._dk = r.droga ? norm(r.droga) : "";
+    r._comps = new Set(componentes(r.droga).map(c => c.k));
     return r;
   });
+  armarIndice();
 }
 // Disponibilidad de un renglón: qué puede hacer la droguería hoy.
 function dispDe(r) {
@@ -181,9 +199,131 @@ const COB_EST = {
   "NO COINCIDE CON LEYENDA": {t: "no coincide con la leyenda", c: "cwarn"}
 };
 
+/* ---------- buscador ----------
+   Cada fuente escribe la droga a su manera (AlfaBeta: "atorvastatín", "diclofenac";
+   la receta: "atorvastatina", "diclofenaco"), la gente se equivoca al tipear, escribe
+   "850mg" pegado, "1.000" con punto o "ac. fólico". Todo eso se lleva a la misma forma:
+   sin tildes, la vocal final suelta, números y unidades separados, abreviaturas comunes.
+   Tienen que aparecer TODAS las palabras buscadas. Cada una vale si es el comienzo o una
+   parte de una palabra del renglón; si no aparece en ningún lado, se buscan las parecidas
+   (un error de tipeo, dos en palabras largas) y se avisa cuáles se tomaron.
+   Los números van exactos: 10 no encuentra 100 (salvo números largos, como el N° de
+   afiliado o el código, que se pueden escribir a medias). */
+const ALIAS = {ac: "acido", clorh: "clorhidrato", clorhid: "clorhidrato", hctz: "hidroclorotiazida", vit: "vitamina",
+  comprimido: "comp", comprimidos: "comp", compr: "comp", cpr: "comp", tabl: "comp", tab: "comp",
+  capsula: "caps", capsulas: "caps", cap: "caps", cps: "caps"};
+const RUIDO_Q = new Set(["mg", "mcg", "ug", "g", "gr", "ml", "ui", "x", "de", "del", "la", "el", "los", "las", "y", "con", "en", "por"]);
+const ES_NUM = /^\d+(\.\d+)?$/;
+// Cómo suena: EUTHYROX = eutirox, ZINC = sinc, la h muda y las letras dobles no cuentan.
+const fon = w => w.replace(/th/g, "t").replace(/ph/g, "f").replace(/y/g, "i").replace(/k/g, "c").replace(/z/g, "s").replace(/h/g, "").replace(/(.)\1+/g, "$1");
+const raiz = w => { if (!/^[a-z]+$/.test(w)) return w; w = fon(w); return w.length >= 5 ? w.replace(/[aeo]$/, "") : w; };
+function tokens(s) {
+  let t = norm(s);
+  for (let i = 0; i < 2; i++) t = t.replace(/(\d)\.(\d{3})(?!\d)/g, "$1$2");      // 1.000 → 1000 · 100.000 → 100000
+  return t.replace(/(\d),(\d)/g, "$1.$2")                                           // 2,5 → 2.5
+    .replace(/(?<!\d)\.|\.(?!\d)/g, " ")                                            // el punto sólo vale entre dígitos
+    .replace(/(\d)([a-z])/g, "$1 $2").replace(/([a-z])(\d)/g, "$1 $2")              // 850mg → 850 mg
+    .split(/[^a-z0-9.]+/).filter(Boolean).map(w => ALIAS[w] || w);
+}
+const palabras = s => tokens(s).map(raiz);
+// Componentes de la droga: "sitagliptina+metformina,clorh." → sitagliptina · metformina
+function componentes(d) {
+  if (!d) return [];
+  return String(d).split("+").map(p => p.split(",")[0].trim()).filter(Boolean)
+    .map(p => ({t: p, k: palabras(p).join(" ")})).filter(c => c.k);
+}
+// Distancia de edición (con transposición) que corta apenas supera el máximo.
+function dist(a, b, max) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > max) return max + 1;
+  let p2 = null, p = Array.from({length: n + 1}, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const c = [i]; let min = i;
+    for (let j = 1; j <= n; j++) {
+      let v = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (p2 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, p2[j - 2] + 1);
+      c.push(v); if (v < min) min = v;
+    }
+    if (min > max) return max + 1;
+    p2 = p; p = c;
+  }
+  return p[n];
+}
+// Vocabulario (todas las palabras del Anexo y del catálogo vinculado) y las cosas que se pueden sugerir.
+const IDX = {vocab: [], visible: new Map(), ent: [], cache: new Map()};
+function armarIndice() {
+  const vis = new Map();
+  S.filas.forEach(r => [r.afiliado, r.producto, r.nombre, r.droga, r.diagnostico, r.lab].forEach(s =>
+    tokens(s).forEach(w => { const k = raiz(w); if (!vis.has(k)) vis.set(k, w); })));
+  S.filas.forEach(r => r._t.forEach(w => { if (!vis.has(w)) vis.set(w, w); }));
+  IDX.visible = vis; IDX.vocab = [...vis.keys()]; IDX.cache = new Map();
+  IDX.ids = new Set(S.filas.flatMap(r => palabras([r.nro, r.codigo].join(" ")).filter(w => ES_NUM.test(w))));
+  // entidades para las sugerencias
+  const m = new Map();
+  const add = (tipo, clave, texto, extra, filtro, buscable, r) => {
+    if (!m.has(clave)) m.set(clave, {tipo, texto, extra, filtro, t: [...new Set(palabras(buscable))], n: 0, afil: new Set()});
+    const e = m.get(clave); e.n++; e.afil.add(r.nro || r.afiliado);
+  };
+  const solas = {};
+  S.filas.forEach(r => { if (r._dk) solas[r._dk] = (solas[r._dk] || 0) + 1; });
+  S.filas.forEach(r => {
+    if (r.droga) {
+      add("droga", "d:" + r._dk, r.droga, r.droga.includes("+") ? "combinación" : "", {droga: r._dk}, r.droga, r);
+      if (r.droga.includes("+")) componentes(r.droga).forEach(c => add("comp", "c:" + c.k, c.t, "sola o combinada", {comp: c.k}, c.t, r));
+    }
+    if (r.producto) add("prod", "p:" + r.producto, r.producto, [r.droga, r.lab].filter(Boolean).join(" · "), {prod: r.producto},
+      [r.producto, r.nombre, r.droga, r.lab, r.codigo].join(" "), r);
+    if (r.labk) add("lab", "l:" + r.labk, r.lab, "", {lab: r.labk}, r.lab, r);
+    if (r.diagnostico) add("diag", "g:" + r.diagnostico, r.diagnostico, "", {diag: r.diagnostico}, r.diagnostico, r);
+    add("afil", "a:" + (r.nro || r.afiliado), r.afiliado || "", r.nro || "", {afil: r.nro || r.afiliado}, [r.afiliado, r.nro].join(" "), r);
+  });
+  // "metformina sola o combinada" sólo tiene sentido si además de sola aparece en alguna combinación
+  const ent = [...m.values()].filter(e => e.tipo !== "comp" || !solas[norm(e.texto)] || e.n > solas[norm(e.texto)]);
+  // laboratorios: el nombre más prolijo de cada uno
+  const labs = {};
+  S.filas.forEach(r => { if (r.labk) { (labs[r.labk] = labs[r.labk] || {})[r.lab] = (labs[r.labk][r.lab] || 0) + 1; } });
+  ent.forEach(e => { if (e.tipo === "lab") e.texto = labNombre(labs[e.filtro.lab]); });
+  IDX.ent = ent;
+}
+// Qué palabras del vocabulario cuentan para cada palabra buscada.
+function consulta(q) {
+  if (IDX.cache.has(q)) return IDX.cache.get(q);
+  let ws = tokens(q);
+  const utiles = ws.filter(w => !RUIDO_Q.has(w));
+  const res = (utiles.length ? utiles : ws).map(orig => {
+    const w = raiz(orig);
+    let set;
+    // números: exactos. A medias sólo contra N° de afiliado y código, y sólo si el número no
+    // existe entero (una dosis de 1000 no tiene que traer al afiliado 100045).
+    if (ES_NUM.test(w)) {
+      set = new Set(IDX.vocab.filter(v => v === w));
+      if (!set.size && w.length >= 3) set = new Set(IDX.vocab.filter(v => IDX.ids.has(v) && v.startsWith(w)));
+    }
+    // una letra sola ("vitamina d") vale sólo como palabra entera
+    else if (w.length === 1) set = new Set(IDX.vocab.filter(v => v === w));
+    else set = new Set(IDX.vocab.filter(v => v.startsWith(w) || (w.length >= 3 && v.includes(w))));
+    let parecidas = null;
+    if (!set.size && !ES_NUM.test(w) && w.length >= 4) {
+      const max = w.length >= 8 ? 2 : 1;
+      set = new Set(IDX.vocab.filter(v => !ES_NUM.test(v) && v.length >= 3 &&
+        (dist(w, v, max) <= max || (v.length > w.length && dist(w, v.slice(0, w.length), max) <= max))));
+      parecidas = [...set].map(v => IDX.visible.get(v) || v);
+    }
+    return {w, orig, set, parecidas};
+  });
+  if (IDX.cache.size > 200) IDX.cache.clear();
+  IDX.cache.set(q, res);
+  return res;
+}
+const encaja = (t, qc) => qc.every(p => t.some(w => p.set.has(w)));
+
 /* ---------- filtros ---------- */
 function pasa(r, f) {
-  if (f.q) { const ws = norm(f.q).split(/\s+/).filter(Boolean); if (!ws.every(w => r._b.includes(w))) return false; }
+  if (f.q) { const qc = consulta(f.q); if (qc.length && !encaja(r._t, qc)) return false; }
+  if (f.droga && r._dk !== f.droga) return false;
+  if (f.comp && !r._comps.has(f.comp)) return false;
+  if (f.prod && r.producto !== f.prod) return false;
+  if (f.afil && (r.nro || r.afiliado) !== f.afil) return false;
   if (f.diag && r.diagnostico !== f.diag) return false;
   if (f.hoja && String(r.hoja) !== f.hoja) return false;
   if (f.lab && (f.lab === "-" ? !!r.labk : r.labk !== f.lab)) return false;
@@ -260,7 +400,8 @@ function pintarShell() {
   const zf = document.getElementById("zona-filtros");
   if (S.vista !== "vincular") {
     zf.innerHTML = `<div class="filtros">
-      <input type="search" id="f-q" placeholder="Buscar afiliado, N° de afiliado, producto, droga, código…" value="${esc(f.q)}" class="${f.q ? "activo" : ""}">
+      <div class="busca"><input type="search" id="f-q" autocomplete="off" placeholder="Buscar droga, producto, afiliado, laboratorio, código… (entiende errores de tipeo)" value="${esc(f.q)}" class="${f.q ? "activo" : ""}">
+        <div class="sug" id="f-sug" hidden></div></div>
       <select id="f-lab" class="${f.lab ? "activo" : ""}">${opts(labOpts, f.lab, "Todos los laboratorios")}</select>
       <select id="f-diag" class="${f.diag ? "activo" : ""}">${opts(Object.keys(diags).sort().map(d => [d, `${d} (${diags[d]})`]), f.diag, "Todos los diagnósticos")}</select>
       <select id="f-cob" class="${f.cob ? "activo" : ""}">${opts([["100", "Cobertura 100%"], ["40", "Cobertura 40%"], ["revisar", "Cobertura a revisar (todas)"],
@@ -271,6 +412,7 @@ function pintarShell() {
       <select id="f-vinc" class="${f.vinc ? "activo" : ""}">${opts([["vinculado", "Producto vinculado"], ["normalizado", "· vinculado salvo formato"], ["a_confirmar", "Producto a confirmar"], ["sin_vinculo", "Producto sin vínculo"]], f.vinc, "Todo vínculo")}</select>
       <select id="f-hoja" class="${f.hoja ? "activo" : ""}">${opts(hojas.map(h => [String(h), "Hoja " + h]), f.hoja, "Todas las hojas")}</select>
       <button class="lim" id="f-lim">Limpiar filtros</button>
+      <div class="fchips" id="f-chips"></div>
     </div>`;
   }
   enganchar();
@@ -287,12 +429,88 @@ function enganchar() {
   });
   const q = document.getElementById("f-q");
   if (!q) return;
-  q.oninput = EYG.debounce(() => { S.f.q = q.value; q.classList.toggle("activo", !!q.value); S.limite = 300; pintarZona(); }, 200);
+  q.oninput = EYG.debounce(() => { S.f.q = q.value; q.classList.toggle("activo", !!q.value); S.limite = 300; pintarZona(); pintarChips(); sugerir(); }, 200);
+  q.onfocus = () => sugerir();
+  q.onblur = () => setTimeout(() => cerrarSug(), 150);
+  q.onkeydown = e => {
+    const box = document.getElementById("f-sug"), items = [...box.querySelectorAll(".it")];
+    // Escape cierra las sugerencias sin borrar lo escrito (en un campo de búsqueda el navegador lo borraría)
+    if (e.key === "Escape") { if (!box.hidden) e.preventDefault(); cerrarSug(); return; }
+    if (box.hidden && e.key === "ArrowDown") { e.preventDefault(); sugerir(); return; }
+    if (box.hidden || !items.length) return;
+    const i = items.findIndex(x => x.classList.contains("on"));
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const j = e.key === "ArrowDown" ? Math.min(items.length - 1, i + 1) : Math.max(-1, i - 1);
+      items.forEach((x, k) => x.classList.toggle("on", k === j));
+      if (j >= 0) items[j].scrollIntoView({block: "nearest"});
+    } else if (e.key === "Enter" && i >= 0) { e.preventDefault(); elegirSug(items[i]); }
+  };
+  pintarChips();
   ["lab", "diag", "cob", "disp", "vence", "vinc", "hoja"].forEach(k2 => {
     const el = document.getElementById("f-" + k2);
     el.onchange = () => { S.f[k2] = el.value; el.classList.toggle("activo", !!el.value); S.limite = 300; pintarZona(); };
   });
   document.getElementById("f-lim").onclick = () => { S.f = F0(); S.limite = 300; pintarShell(); };
+}
+
+/* ---------- sugerencias y filtros elegidos ---------- */
+const SUG_TIPOS = [["droga", "Drogas", 6], ["comp", "Droga en cualquier combinación", 3], ["prod", "Productos", 6],
+  ["lab", "Laboratorios", 3], ["diag", "Diagnósticos", 3], ["afil", "Afiliados", 5]];
+function sugerir() {
+  const q = document.getElementById("f-q"), box = document.getElementById("f-sug");
+  if (!q || !box) return;
+  const txt = q.value.trim();
+  if (txt.length < 2) return cerrarSug();
+  const qc = consulta(txt);
+  if (!qc.length) return cerrarSug();
+  const hits = IDX.ent.filter(e => encaja(e.t, qc));
+  // Si se buscó una marca ("glucophage"), sugerir también su droga, para ver todos los que son lo mismo.
+  const yaDroga = new Set(hits.filter(e => e.tipo === "droga").map(e => e.filtro.droga));
+  const prodHit = new Set(hits.filter(e => e.tipo === "prod").map(e => e.filtro.prod)), deMarca = {};
+  S.filas.forEach(r => { if (r._dk && !yaDroga.has(r._dk) && prodHit.has(r.producto)) deMarca[r._dk] = 1; });
+  IDX.ent.forEach(e => { if (e.tipo === "droga" && deMarca[e.filtro.droga]) hits.push(e); });
+  let html = "";
+  SUG_TIPOS.forEach(([tipo, titulo, max]) => {
+    const l = hits.filter(e => e.tipo === tipo).sort((a, b) => b.n - a.n).slice(0, max);
+    if (!l.length) return;
+    html += `<div class="gr">${titulo}</div>` + l.map(e => `<div class="it" data-f='${esc(JSON.stringify(e.filtro))}'>
+      <span class="tx">${esc(e.texto)}${e.extra ? ` <span class="ex">${esc(e.extra)}</span>` : ""}</span>
+      <span class="cn">${num(e.n)} renglón${e.n === 1 ? "" : "es"}${tipo !== "afil" ? ` · ${num(e.afil.size)} afil.` : ""}</span></div>`).join("");
+  });
+  if (!html) html = `<div class="nada">Nada coincide con «${esc(txt)}».</div>`;
+  box.innerHTML = html; box.hidden = false;
+  box.querySelectorAll(".it").forEach(it => it.onmousedown = e => { e.preventDefault(); elegirSug(it); });
+}
+function cerrarSug() { const b = document.getElementById("f-sug"); if (b) { b.hidden = true; b.innerHTML = ""; } }
+// Elegir una sugerencia la convierte en filtro exacto y libera la caja de búsqueda.
+function elegirSug(it) {
+  const nf = JSON.parse(it.dataset.f);
+  if (nf.droga) S.f.comp = ""; if (nf.comp) S.f.droga = "";
+  Object.assign(S.f, nf, {q: ""});
+  S.limite = 300; cerrarSug(); pintarShell();
+}
+function pintarChips() {
+  const box = document.getElementById("f-chips");
+  if (!box) return;
+  const f = S.f, ch = [];
+  const ent = (tipo, k) => (IDX.ent.find(e => e.tipo === tipo && e.filtro[tipo] === k) || {}).texto || k;
+  if (f.droga) ch.push(["droga", "Droga: " + ent("droga", f.droga)]);
+  if (f.comp) ch.push(["comp", "Droga: " + ent("comp", f.comp) + ", sola o combinada"]);
+  if (f.prod) ch.push(["prod", "Producto: " + f.prod]);
+  if (f.afil) ch.push(["afil", "Afiliado: " + ent("afil", f.afil) + (ent("afil", f.afil) !== f.afil ? " · " + f.afil : "")]);
+  let ayuda = "";
+  if (f.q) {
+    const qc = consulta(f.q);
+    const par = qc.filter(p => p.parecidas);
+    if (par.length) ayuda = par.map(p => p.parecidas.length
+      ? `«${esc(p.orig)}» no aparece tal cual; busco lo parecido: <b>${esc(p.parecidas.slice(0, 6).join(", "))}</b>${p.parecidas.length > 6 ? "…" : ""}`
+      : `«${esc(p.orig)}» no aparece ni se parece a nada del Anexo.`).join(" · ");
+  }
+  box.innerHTML = ch.map(([k, t]) => `<span class="fchip">${esc(t)}<button data-q="${k}" aria-label="Quitar">×</button></span>`).join("")
+    + (ayuda ? `<span class="ayuda">${ayuda}</span>` : "");
+  box.hidden = !ch.length && !ayuda;
+  box.querySelectorAll("button[data-q]").forEach(b => b.onclick = () => { S.f[b.dataset.q] = ""; S.limite = 300; pintarShell(); });
 }
 
 function pintarZona() {
@@ -409,7 +627,7 @@ function pintarProductos() {
       ${th("dosis_total", "Unid. /mes", "num angosto")}<th>Cobertura</th>${th("stock", "Stock", "num")}${th("disp", "Disponibilidad")}
     </tr></thead><tbody>${lista.map(r => `<tr>
       <td>${celdaProducto(r)}</td>
-      <td class="sub">${esc(r.droga || "")}</td>
+      <td class="sub">${r.droga ? `<button class="lnk" data-dr="${esc(r._dk)}" title="Ver todo lo que es ${esc(r.droga)}">${esc(r.droga)}</button>` : ""}</td>
       <td class="num">${r.renglones}</td>
       <td class="num">${r.afiliados}</td>
       <td class="num">${num(r.dosis_total)}</td>
@@ -417,6 +635,7 @@ function pintarProductos() {
       <td class="num">${r.catalogo_id ? `<span class="${r.stock > 0 ? "stockok" : "stock0"}">${num(r.stock)}</span>` : ""}</td>
       <td class="disp">${celdaDisp(r)}</td></tr>`).join("")}</tbody></table>` : `<div class="vacio">Ningún producto cumple esos filtros.</div>`}</div>`;
   engancharOrden(); engancharAlt(z); engancharVistaBtns(z);
+  z.querySelectorAll("button[data-dr]").forEach(b => b.onclick = () => { Object.assign(S.f, {droga: b.dataset.dr, comp: "", q: ""}); S.limite = 300; pintarShell(); });
   document.getElementById("exp").onclick = () => exportar(lista, true);
 }
 
