@@ -262,7 +262,16 @@ async function pintarSimMotor(cu, todas){
   const ts = u.data && u.data[0] && u.data[0].ts;
   const btnSim = `<button class="btn" id="simAhora" style="padding:3px 10px;font-size:12px;margin-left:8px">Simular ahora</button>`;
   if(!ts){ box.innerHTML = `<b>Simulación automática:</b> todavía no corrió (corre sola cada 3 horas con la foto de la competencia).${btnSim}`; bindSim(); return; }
-  const { data: S } = await sb.from("ml_motor_sim").select("*").eq("ts", ts);
+  const [{ data: S }, { data: PS }] = await Promise.all([sb.from("ml_motor_sim").select("*").eq("ts", ts), sb.from("ml_promo_sim").select("*").eq("ts", ts)]);
+  const PRM = PS || [];
+  const ACP = { entrar:["Entraría sola","ok"], a_decidir:["A decidir","warn"], salir:["Salir","bad"], adentro_ok:["Adentro, bien","ok"], margen_bajo:["No conviene","neu"], fuera_de_tope:["Fuera de tope","neu"], no_soportado:["A mano","neu"], sin_costo:["Sin costo","neu"] };
+  const ordP = ["salir","a_decidir","entrar","adentro_ok","fuera_de_tope","margen_bajo","no_soportado","sin_costo"];
+  const cntP = {}; PRM.forEach(p=>cntP[p.accion]=(cntP[p.accion]||0)+1);
+  const fch = d => d ? new Date(d).toLocaleDateString("es-AR",{day:"2-digit",month:"2-digit"}) : "";
+  const promosHtml = !PRM.length ? "" : `<br><b>Promos y campañas:</b> ${ordP.filter(k=>cntP[k]).map(k=>`${ACP[k][0].toLowerCase()} ${cntP[k]}`).join(", ")}. <a id="simVerP" style="cursor:pointer;text-decoration:underline">Ver el detalle</a>
+    <div id="simTablaP" style="display:none;margin-top:10px"><div class="tw"><table class="t"><thead><tr><th>Publicación</th><th>Promo</th><th>Qué haría</th><th class="n">Lista</th><th class="n">Paga el comprador</th><th class="n">Pone ML</th><th class="n">Desc. EyG</th><th class="n">Margen</th></tr></thead><tbody>
+    ${PRM.slice().sort((a,b)=>ordP.indexOf(a.accion)-ordP.indexOf(b.accion) || (a.titulo||"").localeCompare(b.titulo||"")).map(p=>`<tr><td>${esc((p.titulo||"").slice(0,60))}<br><small style="color:var(--gris2)">${esc(ROLES[p.rol]||p.rol||"")}</small></td><td>${esc(p.nombre||p.tipo)}<br><small style="color:var(--gris2)">${esc(p.tipo)}${p.hasta?` · hasta ${fch(p.hasta)}`:""}</small></td><td><span class="pill ${ACP[p.accion]?ACP[p.accion][1]:"neu"}">${esc(ACP[p.accion]?ACP[p.accion][0]:p.accion)}</span><br><small style="color:var(--gris2)">${esc(p.motivo||"")}</small></td><td class="n">${p.lista?money(p.lista):"—"}</td><td class="n">${p.precio_comprador!=null?money(p.precio_comprador):"—"}</td><td class="n">${+p.ml_pone>0?money(p.ml_pone):"—"}</td><td class="n">${p.desc_pct!=null?pctN(+p.desc_pct):"—"}</td><td class="n">${p.margen!=null?pctN(+p.margen):"—"}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
   const P = Object.fromEntries(todas.map(r=>[r.x.item_id, r]));
   const mismaFoto = S.length && S[0].datos && S[0].datos.foto === D.comp.ts;
   const dif = [];
@@ -273,11 +282,12 @@ async function pintarSimMotor(cu, todas){
   const tasas = S[0].datos && S[0].datos.tasas ? `tasas medidas del ${fh(S[0].datos.tasas)}` : `<span class="neg">sin tasas recientes: usó los parámetros de la regla general</span>`;
   box.innerHTML = `<b>Simulación automática (no toca Mercado Libre):</b> última corrida ${fh(ts)} con la foto de las ${fh(S[0].datos.foto)} · ${tasas} · ${S.length} publicaciones: ${Object.entries(cnt).map(([k,n])=>`${k} ${n}`).join(", ")}.
     ${mismaFoto ? (dif.length ? `<br><span class="neg"><b>${dif.length} diferencia${dif.length===1?"":"s"} con esta pantalla:</b> ${dif.slice(0,6).map(d=>`${esc(d.s.titulo.slice(0,40))} (simulación ${d.s.accion} ${money(d.s.precio_nuevo)} · pantalla ${d.r.ac.k} ${money(d.f)})`).join(" · ")}</span>` : `<br><b>✔ La simulación da lo mismo que esta pantalla</b> en las ${S.length} publicaciones.`) : `<br><small>La simulación usó otra foto de la competencia que la que se ve acá; se compara cuando coinciden.</small>`}
-    <br><a id="simVer" style="cursor:pointer;text-decoration:underline">Ver los ${cambios.length} cambios de precio que haría</a>${btnSim}
+    <br><a id="simVer" style="cursor:pointer;text-decoration:underline">Ver los ${cambios.length} cambios de precio que haría</a>${btnSim}${promosHtml}
     <div id="simTabla" style="display:none;margin-top:10px"><div class="tw"><table class="t"><thead><tr><th>Publicación</th><th>Rol</th><th>Acción</th><th class="n">Hoy: lista / precio</th><th class="n">Margen hoy</th><th class="n">Nuevo: lista / precio (desc.)</th><th class="n">Margen nuevo</th></tr></thead><tbody>
     ${cambios.map(s=>`<tr><td>${esc(s.titulo)}<br><small style="color:var(--gris2)">${esc(s.motivo||"")}</small></td><td>${esc(ROLES[s.rol]||s.rol)}</td><td>${esc(s.accion)}</td><td class="n">${money(s.lista_hoy)} / <b>${money(s.precio_hoy)}</b></td><td class="n">${s.margen_hoy==null?"—":pctN(+s.margen_hoy)}</td><td class="n">${s.lista_nueva?money(s.lista_nueva):"—"} / <b>${money(s.precio_nuevo)}</b>${s.desc_nuevo!=null?` (${pctN(+s.desc_nuevo)})`:""}</td><td class="n">${s.margen_nuevo==null?"—":pctN(+s.margen_nuevo)}</td></tr>`).join("")}
     </tbody></table></div></div>`;
   box.querySelector("#simVer").onclick = ()=>{ const t = box.querySelector("#simTabla"); t.style.display = t.style.display==="none" ? "" : "none"; };
+  const vp = box.querySelector("#simVerP"); if(vp) vp.onclick = ()=>{ const t = box.querySelector("#simTablaP"); t.style.display = t.style.display==="none" ? "" : "none"; };
   bindSim();
   function bindSim(){ const b = box.querySelector("#simAhora"); if(b) b.onclick = async ()=>{ b.disabled = true; b.textContent = "Simulando…"; try{ const r = await fn("motor_simular", {}); if(r && r.ok===false) throw new Error(r.error); pintarSimMotor(cu, todas); }catch(e){ b.disabled=false; b.textContent = "Simular ahora"; box.insertAdjacentHTML("beforeend", `<br><span class="neg">No se pudo simular: ${esc(String(e.message||e))}</span>`); } }; }
 }
