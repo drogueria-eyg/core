@@ -567,3 +567,216 @@ revoke all on function public.medicyn_alternativas(bigint), public.medicyn_recal
 grant execute on function public.medicyn_alternativas(bigint), public.medicyn_recalcular(int, boolean),
   public.medicyn_listado(), public.medicyn_pendientes(), public.medicyn_vincular(text, bigint, text),
   public.medicyn_buscar_catalogo(text) to authenticated;
+
+-- =====================================================================
+-- Abastecimiento y portal del afiliado
+-- La droguería no entrega la marca que figura en el Anexo: entrega UN producto
+-- por presentación exacta (droga + concentración + forma), el que trabaja o
+-- consigue. El afiliado ve lo que le corresponde (por droga, no por marca), el
+-- producto que va a retirar, dónde y cuándo, y cuánto paga.
+-- =====================================================================
+
+-- La presentación exacta de cada producto del Anexo. La calcula la pantalla
+-- (las mismas reglas que se ven en «Por droga») y la guarda acá para que el
+-- portal la use sin repetir la lógica.
+alter table public.medicyn_producto
+  add column if not exists pres_clave  text,
+  add column if not exists pres_texto  text,
+  add column if not exists droga_texto text;
+
+-- El producto que la droguería pone a disposición para cada presentación.
+create table if not exists public.medicyn_oferta (
+  pres_clave     text primary key,
+  pres_texto     text not null,
+  catalogo_id    bigint not null,             -- = catalogo.id
+  precio_pactado numeric check (precio_pactado is null or precio_pactado > 0),  -- si se acuerda con Medicyn; si no, PVP AlfaBeta
+  nota           text,
+  elegido_por    text,
+  elegido_en     timestamptz not null default now()
+);
+
+-- Puntos de entrega (farmacias o mostradores).
+create table if not exists public.medicyn_punto (
+  id        bigserial primary key,
+  nombre    text not null unique,
+  direccion text,
+  localidad text,
+  horario   text,
+  activo    boolean not null default true
+);
+
+-- Un ciclo por mes: cuándo se retira y en qué punto, salvo que el afiliado
+-- tenga otro asignado en medicyn_retiro.
+create table if not exists public.medicyn_ciclo (
+  periodo      date primary key check (extract(day from periodo) = 1),
+  retiro_desde date,
+  retiro_hasta date,
+  punto_id     bigint references public.medicyn_punto (id),
+  nota         text,
+  check (retiro_hasta is null or retiro_desde is null or retiro_hasta >= retiro_desde)
+);
+
+-- El retiro de cada afiliado en cada ciclo (punto/fecha propios y estado).
+create table if not exists public.medicyn_retiro (
+  periodo      date not null references public.medicyn_ciclo (periodo),
+  nro_afiliado text not null,
+  punto_id     bigint references public.medicyn_punto (id),
+  fecha        date,
+  estado       text not null default 'programado' check (estado in ('programado','listo','retirado','no_retiro')),
+  actualizado_por text,
+  actualizado_en  timestamptz not null default now(),
+  primary key (periodo, nro_afiliado)
+);
+
+alter table public.medicyn_oferta enable row level security;
+alter table public.medicyn_punto  enable row level security;
+alter table public.medicyn_ciclo  enable row level security;
+alter table public.medicyn_retiro enable row level security;
+do $$ declare t text; begin
+  foreach t in array array['medicyn_oferta','medicyn_punto','medicyn_ciclo','medicyn_retiro'] loop
+    execute format('drop policy if exists "medicyn: solo autorizados" on public.%I', t);
+    execute format('create policy "medicyn: solo autorizados" on public.%I for select using (public.medicyn_puede())', t);
+    execute format('revoke all on public.%I from anon', t);
+  end loop;
+end $$;
+-- Sin políticas de escritura: se escribe sólo por las funciones de abajo.
+
+-- Guarda la presentación de cada producto (sólo lo que cambió).
+create or replace function public.medicyn_guardar_presentaciones(p jsonb)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  update medicyn_producto mp set pres_clave = x.clave, pres_texto = x.texto, droga_texto = x.droga
+  from jsonb_to_recordset(p) as x(producto text, clave text, texto text, droga text)
+  where mp.producto_texto = x.producto
+    and (mp.pres_clave, mp.pres_texto, mp.droga_texto) is distinct from (x.clave, x.texto, x.droga);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- Precio de referencia de un producto: el pactado, o el PVP de AlfaBeta.
+create or replace function public.medicyn__pvp(p_id bigint) returns numeric
+language sql stable security definer set search_path = public as $$
+  select a.precio from vademecum_alfabeta_odoo a
+  where a.odoo_product_id = p_id and a.precio > 0
+  order by a.activo desc nulls last, a.leido_en desc nulls last limit 1
+$$;
+
+-- Lo que la droguería ofrece hoy, por presentación.
+create or replace function public.medicyn_ofertas() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'pres_clave', o.pres_clave, 'pres_texto', o.pres_texto, 'catalogo_id', o.catalogo_id,
+      'codigo', c.codigo, 'nombre', c.nombre, 'lab', c.lab, 'stock', c.stock, 'activo', c.activo,
+      'precio_pactado', o.precio_pactado, 'pvp', medicyn__pvp(o.catalogo_id),
+      'nota', o.nota, 'elegido_por', o.elegido_por, 'elegido_en', o.elegido_en))
+    from medicyn_oferta o left join catalogo c on c.id = o.catalogo_id), '[]'::jsonb);
+end $$;
+
+-- Elegir (o quitar, con p_catalogo_id null) el producto de una presentación.
+create or replace function public.medicyn_ofrecer(p_clave text, p_texto text, p_catalogo_id bigint,
+  p_precio numeric default null, p_nota text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare quien text := coalesce(auth.jwt() ->> 'email', session_user);
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  if coalesce(btrim(p_clave), '') = '' then raise exception 'falta la presentación'; end if;
+  if p_catalogo_id is null then
+    delete from medicyn_oferta where pres_clave = p_clave;
+    return jsonb_build_object('quitado', p_clave);
+  end if;
+  if not exists (select 1 from catalogo where id = p_catalogo_id) then
+    raise exception 'el producto % no existe en el catálogo', p_catalogo_id;
+  end if;
+  insert into medicyn_oferta (pres_clave, pres_texto, catalogo_id, precio_pactado, nota, elegido_por, elegido_en)
+  values (p_clave, p_texto, p_catalogo_id, p_precio, p_nota, quien, now())
+  on conflict (pres_clave) do update set pres_texto = excluded.pres_texto, catalogo_id = excluded.catalogo_id,
+    precio_pactado = excluded.precio_pactado, nota = excluded.nota, elegido_por = quien, elegido_en = now();
+  return (select to_jsonb(o) from medicyn_oferta o where pres_clave = p_clave);
+end $$;
+
+-- Ciclo de entrega del mes (y su punto, que se crea si no existe).
+create or replace function public.medicyn_guardar_ciclo(p_periodo date, p_desde date, p_hasta date,
+  p_punto text, p_direccion text default null, p_localidad text default null, p_horario text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_punto bigint; v_per date := date_trunc('month', p_periodo)::date;
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  if coalesce(btrim(p_punto), '') <> '' then
+    insert into medicyn_punto (nombre, direccion, localidad, horario) values (btrim(p_punto), p_direccion, p_localidad, p_horario)
+    on conflict (nombre) do update set direccion = coalesce(excluded.direccion, medicyn_punto.direccion),
+      localidad = coalesce(excluded.localidad, medicyn_punto.localidad), horario = coalesce(excluded.horario, medicyn_punto.horario)
+    returning id into v_punto;
+  end if;
+  insert into medicyn_ciclo (periodo, retiro_desde, retiro_hasta, punto_id) values (v_per, p_desde, p_hasta, v_punto)
+  on conflict (periodo) do update set retiro_desde = excluded.retiro_desde, retiro_hasta = excluded.retiro_hasta,
+    punto_id = coalesce(excluded.punto_id, medicyn_ciclo.punto_id);
+  return (select to_jsonb(c) from medicyn_ciclo c where periodo = v_per);
+end $$;
+
+-- Lo que ve el afiliado: sus medicaciones (una por presentación exacta; si el
+-- Anexo la repite, manda la autorización que vence última), el producto que
+-- se le entrega, dónde y cuándo, y cuánto paga.
+-- Hoy lo consulta sólo personal autorizado (simulación). Para abrirlo a los
+-- afiliados hace falta su propio ingreso (N° de afiliado + DNI o clave) y que
+-- esta función reciba la identidad del afiliado autenticado, no un número libre.
+create or replace function public.medicyn_portal(p_nro text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_nro text := btrim(p_nro); v_nombre text; v_ciclo jsonb; v_items jsonb;
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  select max(afiliado) into v_nombre from medicyn_padron where nro_afiliado = v_nro;
+  if v_nombre is null then return jsonb_build_object('encontrado', false); end if;
+
+  select jsonb_build_object('periodo', c.periodo, 'desde', coalesce(r.fecha, c.retiro_desde), 'hasta', case when r.fecha is null then c.retiro_hasta end,
+           'estado', coalesce(r.estado, 'programado'),
+           'punto', p.nombre, 'direccion', p.direccion, 'localidad', p.localidad, 'horario', p.horario)
+    into v_ciclo
+    from medicyn_ciclo c
+    left join medicyn_retiro r on r.periodo = c.periodo and r.nro_afiliado = v_nro
+    left join medicyn_punto p on p.id = coalesce(r.punto_id, c.punto_id)
+   order by c.periodo = date_trunc('month', current_date)::date desc, c.periodo desc limit 1;
+
+  with t as (
+    select distinct on (coalesce(mp.pres_clave, 'txt:' || p.producto_texto))
+           p.producto_texto, p.dosis_mensual, p.fecha_desde, p.fecha_hasta, p.cobertura, p.cobertura_estado,
+           mp.pres_clave, mp.pres_texto, mp.droga_texto
+      from medicyn_padron p left join medicyn_producto mp on mp.producto_texto = p.producto_texto
+     where p.nro_afiliado = v_nro and p.producto_texto is not null
+     order by coalesce(mp.pres_clave, 'txt:' || p.producto_texto), p.fecha_hasta desc nulls last, p.fila desc
+  ), x as (
+    select t.*, o.catalogo_id, c.codigo, c.nombre, c.lab, c.stock,
+           medicyn_unidades(btrim(split_part(c.nombre, ' - ', 2))) as unidades,
+           coalesce(o.precio_pactado, medicyn__pvp(o.catalogo_id)) as precio,
+           case when o.precio_pactado is not null then 'pactado' when o.catalogo_id is not null then 'PVP AlfaBeta' end as precio_fuente
+      from t left join medicyn_oferta o on o.pres_clave = t.pres_clave
+      left join catalogo c on c.id = o.catalogo_id
+  ), y as (
+    select x.*, case when x.unidades > 0 and x.dosis_mensual > 0 then ceil(x.dosis_mensual / x.unidades)::int end as envases from x
+  )
+  select jsonb_agg(jsonb_build_object(
+      'pres', coalesce(y.pres_texto, y.producto_texto), 'pres_ok', y.pres_clave is not null, 'droga', y.droga_texto,
+      'recetado', y.producto_texto, 'dosis', y.dosis_mensual, 'desde', y.fecha_desde, 'hasta', y.fecha_hasta,
+      'vigente', y.fecha_hasta is null or y.fecha_hasta >= current_date,
+      'cobertura', y.cobertura, 'cobertura_estado', y.cobertura_estado,
+      'producto', case when y.catalogo_id is null then null else jsonb_build_object('codigo', y.codigo, 'nombre', y.nombre, 'lab', y.lab, 'unidades', y.unidades, 'hay_stock', coalesce(y.stock, 0) > 0) end,
+      'envases', y.envases, 'precio', y.precio, 'precio_fuente', y.precio_fuente,
+      'importe', case when y.envases is not null and y.precio is not null then round(y.envases * y.precio, 2) end,
+      'paga', case when y.envases is not null and y.precio is not null and y.cobertura in (40, 100) and y.cobertura_estado = 'OK'
+                   then round(y.envases * y.precio * (100 - y.cobertura) / 100.0, 2) end)
+    order by coalesce(y.droga_texto, y.pres_texto, y.producto_texto)) into v_items
+  from y;
+
+  return jsonb_build_object('encontrado', true, 'nro', v_nro, 'nombre', v_nombre, 'ciclo', v_ciclo, 'items', coalesce(v_items, '[]'::jsonb));
+end $$;
+
+revoke all on function public.medicyn__pvp(bigint) from anon, authenticated, public;
+revoke all on function public.medicyn_guardar_presentaciones(jsonb), public.medicyn_ofertas(),
+  public.medicyn_ofrecer(text, text, bigint, numeric, text), public.medicyn_guardar_ciclo(date, date, date, text, text, text, text),
+  public.medicyn_portal(text) from anon, public;
+grant execute on function public.medicyn_guardar_presentaciones(jsonb), public.medicyn_ofertas(),
+  public.medicyn_ofrecer(text, text, bigint, numeric, text), public.medicyn_guardar_ciclo(date, date, date, text, text, text, text),
+  public.medicyn_portal(text) to authenticated;

@@ -55,12 +55,27 @@
   .phead{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-bottom:8px}
   .phead .ptit{flex:1 1 260px;font-size:14px;color:var(--ink)}
   .pstock{flex-basis:100%;font-size:12.5px;color:var(--ok)}
+  .oferta{flex-basis:100%;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:10px;border:1px dashed var(--line)}
+  .oferta.si{border-style:solid;border-color:#9BC9B4;background:rgba(46,125,90,.06)}
+  .oferta .ot{font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--gris)}
+  .oferta.si .ot{color:var(--ok)}
+  .ofpres{font-size:15px;margin-bottom:6px} .ofpres b::first-letter{text-transform:uppercase}
+  label.ofr{display:flex;gap:8px;align-items:flex-start;cursor:pointer} label.ofr input{margin-top:3px}
+  .ofbusca{margin:12px 0} .ofbusca input{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font:inherit}
+  .ofpie{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0} .ofpie label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--gris);flex:1 1 220px}
+  .ofpie input{padding:8px 10px;border:1px solid var(--line);border-radius:9px;font:inherit}
+  .ofbtn{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
   .pstock.sin{color:var(--bad)}
   table.dt{width:100%;border-collapse:collapse;font-size:12.5px}
   table.dt th{text-align:left;font-size:10.5px;letter-spacing:.4px;text-transform:uppercase;color:var(--gris);padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
   table.dt td{padding:7px 8px;border-bottom:1px solid #EEF3F2;vertical-align:top}
   table.dt tr:last-child td{border-bottom:0}
   table.dt .num{text-align:right;font-variant-numeric:tabular-nums}
+  table.tp tbody.pac{border-top:2px solid var(--line)}
+  table.tp td.pcel{vertical-align:top;background:var(--bg,transparent);min-width:170px}
+  table.tp .pres-x{font-weight:600;color:var(--ink);margin-bottom:2px}
+  table.tp .pres-x::first-letter{text-transform:uppercase}
+  .sub.w{color:#9A6B00}
   table.dt td.pex{min-width:200px}
   table.dt td.cobx{font-size:12px;color:var(--gris);line-height:1.6}
   table.dt td.cobx span{white-space:nowrap;margin-right:6px}
@@ -171,7 +186,7 @@ const labFeo = n => /t\/a|troquel/i.test(n);
 const labNombre = nombres => Object.entries(nombres).sort((a, b) =>
   (labFeo(a[0]) - labFeo(b[0])) || ((a[0] === a[0].toUpperCase()) - (b[0] === b[0].toUpperCase())) || (b[1] - a[1]))[0][0]
   .replace(/\s*(T\/A|troquel anulado)\s*/ig, " ").trim();
-const F0 = () => ({q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", lab: "", droga: "", comp: "", prod: "", afil: "", pres: "", cat: ""});
+const F0 = () => ({q: "", diag: "", cob: "", disp: "", vence: "", hoja: "", vinc: "", lab: "", droga: "", comp: "", prod: "", afil: "", pres: "", cat: "", pcob: "", rep: ""});
 const S = {
   filas: [], fuente: "", vista: "afiliado", orden: {campo: "fila", dir: 1}, limite: 300,
   f: F0(),
@@ -203,7 +218,55 @@ async function cargar() {
     r._pk = (r._dk || "?" + norm(r.producto)) + "|" + r._conc.clave + "|" + r._forma.clave;
     return r;
   });
+  // El Anexo viene en renglones (cosa interna del impreso). Todo el módulo trabaja con
+  // TRATAMIENTOS: un paciente + una presentación exacta.
+  S.lineas = S.filas;
+  S.filas = tratamientos(S.lineas);
+  S.pacCob = coberturaPorPaciente(S.filas);
   armarIndice();
+  await cargarOfertas();
+  sincronizarPres();
+}
+// El producto que la droguería entrega para cada presentación exacta.
+async function cargarOfertas() {
+  try { S.ofertas = new Map((await rpc("medicyn_ofertas")).map(o => [o.pres_clave, o])); S.ofertasError = ""; }
+  catch (e) { S.ofertas = new Map(); S.ofertasError = e.message; }
+}
+// Guarda en la base la presentación de cada producto, para que el portal del
+// afiliado use exactamente las mismas reglas que se ven acá. Sólo escribe lo que cambió.
+function sincronizarPres() {
+  const m = new Map();
+  S.lineas.forEach(r => { if (r.producto && !m.has(r.producto)) m.set(r.producto, {producto: r.producto, clave: r._pk, texto: presTexto(r), droga: r.droga || null}); });
+  rpc("medicyn_guardar_presentaciones", {p: [...m.values()]}).catch(e => console.warn("presentaciones no guardadas:", e.message));
+}
+const pacK = r => r.nro || r.afiliado;
+// Un paciente con tres medicamentos son tres renglones en el Anexo; y a veces el mismo
+// medicamento aparece dos veces: copiado igual, o una autorización nueva que se superpone
+// con la anterior. Se juntan en un solo tratamiento y manda la autorización que vence
+// última (su dosis, su cobertura, su vigencia); las otras quedan como antecedente.
+function tratamientos(lineas) {
+  const m = new Map();
+  for (const r of lineas) {
+    const k = pacK(r) + "§" + (r.producto ? r._pk : "sin-producto:" + r.fila);
+    const t = m.get(k);
+    if (!t) { m.set(k, {...r, _lineas: [r]}); continue; }
+    t._lineas.push(r);
+    if ((r.hasta || "") > (t.hasta || "") || ((r.hasta || "") === (t.hasta || "") && r.fila > t.fila)) Object.assign(t, r, {_lineas: t._lineas});
+  }
+  return [...m.values()].map(t => {
+    t._rep = t._lineas.length > 1;
+    // ¿las líneas juntadas dicen cosas distintas? (otra dosis u otra cobertura) → revisar
+    t._repDistinto = t._rep && t._lineas.some(l => +l.dosis !== +t.dosis || l.cobertura !== t.cobertura);
+    return t;
+  });
+}
+// Cobertura de cada paciente: todo al 100%, todo al 40%, o tiene de las dos.
+function coberturaPorPaciente(trat) {
+  const c = {};
+  trat.forEach(t => { if (!t.producto) return; const k = pacK(t); (c[k] = c[k] || new Set()).add(t.cobertura === 100 ? "100" : t.cobertura === 40 ? "40" : "otro"); });
+  const out = {};
+  Object.entries(c).forEach(([k, s]) => { out[k] = s.has("100") && s.has("40") ? "mix" : s.has("100") ? "100" : s.has("40") ? "40" : "otro"; });
+  return out;
 }
 // Disponibilidad de un renglón: qué puede hacer la droguería hoy.
 function dispDe(r) {
@@ -472,6 +535,8 @@ function pasa(r, f) {
   if (f.comp && !r._comps.has(f.comp)) return false;
   if (f.prod && r.producto !== f.prod) return false;
   if (f.afil && (r.nro || r.afiliado) !== f.afil) return false;
+  if (f.pcob && S.pacCob[pacK(r)] !== f.pcob) return false;
+  if (f.rep && !r._rep) return false;
   if (f.pres && r._pk !== f.pres) return false;
   if (f.cat && String(r.catalogo_id || "t:" + r.producto) !== f.cat) return false;
   if (f.diag && r.diagnostico !== f.diag) return false;
@@ -518,6 +583,7 @@ function pintarShell() {
   const afiliados = new Set(S.filas.map(r => r.nro || r.afiliado)).size;
   const prods = new Set(S.filas.filter(r => r.producto).map(r => r.producto));
   const pendientes = new Set(S.filas.filter(r => r.producto && r.vinculo !== "vinculado").map(r => r.producto)).size;
+  const pcob = v => Object.values(S.pacCob).filter(x => x === v).length;
   const k = (n, l, cls, filtro) => `<div class="kpi ${cls || ""}" data-kf='${esc(JSON.stringify(filtro || {}))}'><div class="n">${num(n)}</div><div class="l">${l}</div></div>`;
   const f = S.f;
   document.getElementById("cont").innerHTML = `
@@ -525,19 +591,25 @@ function pintarShell() {
       <b>Anexo II C · afiliados crónicos de IPAM que atiende Medicyn.</b> La cobertura es la escrita a mano en el impreso
       (leyenda: <b>100%</b> discapacidad, lo cargado al 100%, metformina no combinada y anticonceptivos; <b>el resto 40%</b>).
       Los reemplazos son siempre la <b>misma droga en la misma concentración</b>; sólo cambia el laboratorio.
-      Tocá <b>Alternativas</b> en cualquier renglón para verlas con el stock de hoy.
+      Todo se cuenta <b>por paciente</b> (N° de afiliado): cada medicación es un paciente con una presentación exacta;
+      si el Anexo la repite, manda la autorización que vence última.
+      Tocá <b>Alternativas</b> en cualquier medicación para verlas con el stock de hoy.
       <div class="sub" style="margin-top:4px">${esc(S.fuente)}</div>
     </div>
     <div class="kpis">
-      ${k(S.filas.length, "Renglones", "", {})}
-      ${k(afiliados, "Afiliados", "", {})}
-      ${k(cuenta(r => r.cobertura === 100), "Al 100%", "", {cob: "100"})}
-      ${k(cuenta(r => r.cobertura === 40), "Al 40%", "", {cob: "40"})}
-      ${k(cuenta(r => r.cob_estado !== "OK"), "Cobertura a revisar", "warn", {cob: "revisar"})}
-      ${k(cuenta(r => r.disp === "stock"), "Los tenemos", "ok", {disp: "stock"})}
+      ${k(afiliados, "Pacientes", "", {})}
+      ${k(pcob("100"), "Pacientes todo al 100%", "", {pcob: "100"})}
+      ${k(pcob("40"), "Pacientes todo al 40%", "", {pcob: "40"})}
+      ${k(pcob("mix"), "Pacientes con 100% y 40%", "", {pcob: "mix"})}
+      ${k(cuenta(r => r.producto), "Medicaciones", "", {})}
+      ${k(new Set(S.filas.filter(r => r.producto).map(r => r._pk)).size, "Presentaciones exactas", "", {})}
+    </div>
+    <div class="kpis">
+      ${k(cuenta(r => r.disp === "stock"), "Medicaciones en stock", "ok", {disp: "stock"})}
       ${k(cuenta(r => r.disp === "reemplazo"), "Con equivalente exacto", "warn", {disp: "reemplazo"})}
       ${k(cuenta(r => r.disp === "falta" || r.disp === "verificar"), "Sin stock ni equivalente exacto", "bad", {disp: "falta"})}
-      ${k(prods.size, "Productos distintos", "", {})}
+      ${k(cuenta(r => r.producto && r.cob_estado !== "OK"), "Cobertura a revisar", "warn", {cob: "revisar"})}
+      ${k(cuenta(r => r._rep), "Repetidas en el Anexo", "warn", {rep: "1"})}
       <div class="kpi ${pendientes ? "warn" : "ok"}" data-vista="vincular"><div class="n">${num(pendientes)}</div><div class="l">Productos a vincular</div></div>
     </div>
     <div class="tabs">
@@ -545,6 +617,7 @@ function pintarShell() {
       <button class="tab ${S.vista === "droga" ? "on" : ""}" data-vista="droga">Por droga</button>
       <button class="tab ${S.vista === "producto" ? "on" : ""}" data-vista="producto">Por producto</button>
       <button class="tab ${S.vista === "vincular" ? "on" : ""}" data-vista="vincular">Para vincular<span class="c">${pendientes}</span></button>
+      <a class="tab" href="portal.html" title="Lo que ve un afiliado al entrar">Portal del afiliado (simulación) ↗</a>
     </div>
     <div id="zona-filtros"></div>
     <div id="zona"></div>`;
@@ -627,7 +700,7 @@ function sugerir() {
     if (!l.length) return;
     html += `<div class="gr">${titulo}</div>` + l.map(e => `<div class="it" data-f='${esc(JSON.stringify(e.filtro))}'>
       <span class="tx">${esc(e.texto)}${e.extra ? ` <span class="ex">${esc(e.extra)}</span>` : ""}</span>
-      <span class="cn">${num(e.n)} ${e.n === 1 ? "renglón" : "renglones"}${tipo !== "afil" ? ` · ${num(e.afil.size)} afil.` : ""}</span></div>`).join("");
+      <span class="cn">${tipo === "afil" ? `${num(e.n)} ${e.n === 1 ? "medicación" : "medicaciones"}` : `${num(e.afil.size)} ${e.afil.size === 1 ? "paciente" : "pacientes"}`}</span></div>`).join("");
   });
   if (!html) html = `<div class="nada">Nada coincide con «${esc(txt)}».</div>`;
   box.innerHTML = html; box.hidden = false;
@@ -650,6 +723,8 @@ function pintarChips() {
   if (f.droga) ch.push(["droga", "Droga: " + ent("droga", f.droga)]);
   if (f.comp) ch.push(["comp", "Droga: " + ent("comp", f.comp) + ", sola o combinada"]);
   if (f.prod) ch.push(["prod", "Producto: " + f.prod]);
+  if (f.pcob) ch.push(["pcob", {"100": "Pacientes con todo al 100%", "40": "Pacientes con todo al 40%", mix: "Pacientes con 100% y 40%"}[f.pcob] || f.pcob]);
+  if (f.rep) ch.push(["rep", "Medicaciones repetidas en el Anexo"]);
   if (f.pres) { const r = S.filas.find(x => x._pk === f.pres); if (r) ch.push(["pres", "Presentación: " + (r.droga || r.producto) + " " + r._conc.texto + " · " + r._forma.texto]); }
   if (f.cat) { const r = S.filas.find(x => String(x.catalogo_id || "t:" + x.producto) === f.cat); if (r) ch.push(["cat", "Producto exacto: " + (r.nombre || r.producto)]); }
   if (f.afil) ch.push(["afil", "Afiliado: " + ent("afil", f.afil) + (ent("afil", f.afil) !== f.afil ? " · " + f.afil : "")]);
@@ -727,7 +802,7 @@ function pintarDrogas() {
   const vis = ds.slice(0, S.limiteD);
   const z = document.getElementById("zona");
   z.innerHTML = `
-    <div class="resumen"><span>${plural(ds.filter(d => d.key).length, "droga", "drogas")} · ${plural(nPres, "presentación exacta", "presentaciones exactas")} · ${plural(nProd, "producto", "productos")} · ${plural(nPac, "paciente", "pacientes")}</span>
+    <div class="resumen"><span>${plural(ds.filter(d => d.key).length, "droga", "drogas")} · ${plural(nPres, "presentación exacta", "presentaciones exactas")} · ${plural(nProd, "producto", "productos")} · ${plural(nPac, "paciente", "pacientes")} · ${(() => { const ks = ds.flatMap(d => d.presL.map(p => p.key)); const n = ks.filter(k => S.ofertas && S.ofertas.has(k)).length; return `<b>${num(n)}</b> de ${num(ks.length)} con producto a entregar elegido`; })()}</span>
       <button class="btn-sec" id="exp">Descargar desglose (CSV)</button></div>
     ${vis.length ? vis.map(d => `<div class="dcard">
       <div class="dhead">
@@ -746,6 +821,7 @@ function pintarDrogas() {
           ${(() => { const st = p.prodL.filter(x => x.r0.catalogo_id && x.r0.activo && x.r0.stock > 0);
             return st.length ? `<div class="pstock" title="Misma droga, concentración y forma. Confirmá la equivalencia en Alternativas antes de reemplazar.">Con stock en esta presentación: ${st.map(x => `<b>${esc(String(x.r0.nombre).split(" - ")[0])}</b> (${num(x.r0.stock)})`).join(" · ")}</div>`
               : `<div class="pstock sin">Ningún producto de esta presentación tiene stock</div>`; })()}
+          ${bloqueOferta(p)}
           <div class="dcob">${cobChips(p)}</div>
           <button class="btn-sec" data-ff='${esc(JSON.stringify({pres: p.key}))}'>Ver pacientes</button>
         </div>
@@ -765,10 +841,22 @@ function pintarDrogas() {
     </div>`).join("") + (ds.length > vis.length ? `<div class="mas-filas"><button class="btn-sec" id="masd">Mostrar ${Math.min(25, ds.length - vis.length)} drogas más (faltan ${ds.length - vis.length})</button></div>` : "")
     : `<div class="tabla-wrap"><div class="vacio">Ninguna droga cumple esos filtros.</div></div>`}`;
   engancharAlt(z); engancharVistaBtns(z); engancharFF(z);
+  z.querySelectorAll("[data-of]").forEach(b => b.onclick = () => abrirOferta(b.dataset.of));
   const m = document.getElementById("masd"); if (m) m.onclick = () => { S.limiteD += 25; pintarZona(); };
   document.getElementById("exp").onclick = () => exportarDesglose(ds);
 }
 // "Ver pacientes": filtro exacto (droga, presentación o producto) y a la lista por afiliado.
+// Qué entrega la droguería para esta presentación (uno solo, de la marca que trabaje).
+function bloqueOferta(p) {
+  const o = S.ofertas && S.ofertas.get(p.key);
+  if (o) {
+    const precio = o.precio_pactado ? `precio pactado $ ${num(o.precio_pactado)}` : o.pvp ? `PVP $ ${num(o.pvp)}` : "sin precio de referencia";
+    return `<div class="oferta si"><span class="ot">Entregamos</span> <code>${esc(o.codigo || "")}</code> <b>${esc(o.nombre || "producto " + o.catalogo_id)}</b>
+      <span class="sub">${esc(o.lab || "")} · stock <span class="${+o.stock > 0 ? "stockok" : "stock0"}">${num(o.stock)}</span> · ${precio}${o.activo === false ? " · ARCHIVADO" : ""}</span>
+      <button class="btn-sec chico" data-of="${esc(p.key)}">Cambiar</button></div>`;
+  }
+  return `<div class="oferta no"><span class="ot">Producto a entregar sin elegir</span> <button class="btn-alt fuerte" data-of="${esc(p.key)}">Elegir producto a entregar</button></div>`;
+}
 function engancharFF(z) {
   z.querySelectorAll("[data-ff]").forEach(b => b.onclick = () => {
     const nf = JSON.parse(b.dataset.ff);
@@ -784,10 +872,12 @@ function exportarDesglose(ds) {
     const r = x.r0;
     filas.push([d.nombre, p.texto, p.forma, p.verificar ? "verificar concentración" : p.fuentes.has("ANMAT") ? "ANMAT" : [...p.fuentes].join("/"),
       r.codigo || "", r.nombre || r.producto, r.lab || "", [...x.anexo].join(" · "), x.pac.size, x.c100.size, x.c40.size, x.cotra.size, x.dosis,
-      r.catalogo_id ? r.stock : "", DISP[r.disp].t, r.exactas ?? "", r.exactas_stock ?? ""]);
+      r.catalogo_id ? r.stock : "", DISP[r.disp].t, r.exactas ?? "", r.exactas_stock ?? "",
+      ...(o => o ? [o.codigo || "", o.nombre || "", o.lab || "", o.stock ?? "", o.precio_pactado || o.pvp || ""] : ["", "sin elegir", "", "", ""])(S.ofertas && S.ofertas.get(p.key))]);
   })));
   const cab = ["Droga", "Concentración", "Forma", "Concentración según", "Código Odoo", "Producto exacto", "Laboratorio", "Cómo figura en el Anexo",
-    "Pacientes", "Pacientes al 100%", "Pacientes al 40%", "Pacientes sin cobertura clara", "Unid./mes", "Stock", "Disponibilidad", "Equivalentes exactos", "Exactos con stock"];
+    "Pacientes", "Pacientes al 100%", "Pacientes al 40%", "Pacientes sin cobertura clara", "Unid./mes", "Stock", "Disponibilidad", "Equivalentes exactos", "Exactos con stock",
+    "Entregamos: código", "Entregamos: producto", "Entregamos: laboratorio", "Entregamos: stock", "Entregamos: precio de referencia"];
   const q = v => { const s = v == null ? "" : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const csv = "﻿" + cab.join(";") + "\n" + filas.map(f => f.map(q).join(";")).join("\n");
   const a = document.createElement("a");
@@ -862,34 +952,55 @@ function celdaVence(r) {
 }
 
 function pintarAfiliados() {
-  const lista = ordenar(filtradas(), {
-    afiliado: r => r.afiliado, stock: r => r.stock, hasta: r => r.hasta, dosis: r => r.dosis == null ? null : +r.dosis,
-    cobertura: r => r.cobertura, disp: r => ["falta", "verificar", "reemplazo", "sin_vinculo", "stock"].indexOf(r.disp)
+  // Una fila por paciente; debajo, cada medicación (presentación exacta) que le corresponde.
+  const DORD = ["falta", "verificar", "reemplazo", "sin_vinculo", "stock"];
+  const g = new Map();
+  filtradas().forEach(r => { const k = pacK(r); if (!g.has(k)) g.set(k, {k, afiliado: r.afiliado, nro: r.nro, meds: []}); g.get(k).meds.push(r); });
+  const pacs = [...g.values()].map(p => {
+    p.meds.sort((x, y) => String(x.droga || x.producto || "").localeCompare(String(y.droga || y.producto || ""), "es"));
+    const m = p.meds.filter(r => r.producto);
+    p.cob = S.pacCob[p.k] || "";
+    p.disp = m.length ? Math.min(...m.map(r => DORD.indexOf(r.disp))) : 9;
+    p.hasta = m.map(r => r.hasta).filter(Boolean).sort()[0] || null;
+    p.dosis = m.reduce((t, r) => t + (+r.dosis || 0), 0);
+    p.n = m.length;
+    return p;
   });
+  const lista = ordenar(pacs, {afiliado: p => p.afiliado, fila: p => p.afiliado, n: p => p.n, cobertura: p => ({"100": 1, mix: 2, "40": 3})[p.cob] || 9, disp: p => p.disp, hasta: p => p.hasta});
   const vis = lista.slice(0, S.limite);
+  const meds = lista.reduce((t, p) => t + p.n, 0);
+  const cnt = v => lista.filter(p => p.cob === v).length;
+  const COBP = {"100": `<span class="chip c100">todo al 100%</span>`, "40": `<span class="chip c40">todo al 40%</span>`, mix: `<span class="chip c100">100%</span> <span class="chip c40">40%</span> <span class="sub">según medicación</span>`};
   const z = document.getElementById("zona");
   z.innerHTML = avisoDesglose() + `
-    <div class="resumen"><span><b>${num(lista.length)}</b> renglones · <b>${num(new Set(lista.map(r => r.nro || r.afiliado)).size)}</b> afiliados · ${num(lista.filter(r => r.cobertura === 100).length)} al 100% · ${num(lista.filter(r => r.cobertura === 40).length)} al 40%</span>
+    <div class="resumen"><span>${plural(lista.length, "paciente", "pacientes")} · ${plural(meds, "medicación", "medicaciones")} · ${num(cnt("100"))} todo al 100% · ${num(cnt("40"))} todo al 40% · ${num(cnt("mix"))} con 100% y 40%</span>
       <button class="btn-sec" id="exp">Descargar lo filtrado (CSV)</button></div>
-    <div class="tabla-wrap">${lista.length ? `<table class="t"><thead><tr>
-      ${th("fila", "#")}${th("afiliado", "Afiliado")}${th("diagnostico", "Diagnóstico")}${th("producto", "Producto")}
-      ${th("dosis", "Dosis /mes", "num angosto")}${th("hasta", "Vigencia")}${th("cobertura", "Cobertura")}${th("stock", "Stock", "num")}${th("disp", "Disponibilidad")}
-    </tr></thead><tbody>${vis.map(r => `<tr>
-      <td class="fila-n">${r.fila}<div class="sub">h.${r.hoja}</div></td>
-      <td><div class="afil">${esc(r.afiliado)}</div><div class="sub">${esc(r.nro || "")}</div></td>
-      <td class="sub diag">${esc(r.diagnostico || "")}</td>
-      <td>${celdaProducto(r)}</td>
+    <div class="tabla-wrap">${lista.length ? `<table class="t tp"><thead><tr>
+      ${th("afiliado", "Paciente")}${th("n", "Medic.", "num angosto")}<th>Medicación (presentación exacta)</th>
+      <th class="num angosto">Dosis /mes</th>${th("hasta", "Vigencia")}${th("cobertura", "Cobertura")}<th class="num">Stock</th>${th("disp", "Disponibilidad")}
+    </tr></thead>${vis.map(p => `<tbody class="pac">${p.meds.map((r, i) => `<tr>
+      ${i ? "" : `<td rowspan="${p.meds.length}" class="pcel"><div class="afil">${esc(p.afiliado)}</div><div class="sub">N° ${esc(p.nro || "sin número")}</div><div style="margin-top:4px">${COBP[p.cob] || ""}</div>${p.nro ? `<button class="lnk" data-portal="${esc(p.nro)}" title="Lo que vería este afiliado en el portal">Ver su portal →</button>` : ""}</td>
+        <td rowspan="${p.meds.length}" class="num pcel"><b>${p.n}</b></td>`}
+      <td>${r.producto ? `<div class="pres-x">${esc(presTexto(r))}</div>` : ""}${celdaProducto(r)}${r._rep ? `<div class="sub w" title="${esc(r._lineas.map(l => "Renglón " + l.fila + " (h." + l.hoja + "): " + num(l.dosis) + " u., " + (l.cobertura || "—") + "%, hasta " + fecha(l.hasta)).join(" · "))}">Figura ${r._lineas.length} veces en el Anexo${r._repDistinto ? " con datos distintos: se toma la autorización que vence última" : " (igual)"}</div>` : ""}</td>
       <td class="num">${num(r.dosis)}</td>
       <td class="vig">${celdaVence(r)}</td>
       <td class="cob">${celdaCob(r)}</td>
       <td class="num">${r.catalogo_id ? `<span class="${r.stock > 0 ? "stockok" : "stock0"}">${num(r.stock)}</span>` : ""}</td>
-      <td class="disp">${celdaDisp(r)}</td></tr>`).join("")}</tbody></table>
-      ${lista.length > vis.length ? `<div class="mas-filas"><button class="btn-sec" id="mas">Mostrar ${Math.min(300, lista.length - vis.length)} más (faltan ${lista.length - vis.length})</button></div>` : ""}`
-      : `<div class="vacio">Ningún renglón cumple esos filtros.</div>`}</div>`;
+      <td class="disp">${celdaDisp(r)}</td></tr>`).join("")}</tbody>`).join("")}</table>
+      ${lista.length > vis.length ? `<div class="mas-filas"><button class="btn-sec" id="mas">Mostrar ${Math.min(150, lista.length - vis.length)} pacientes más (faltan ${lista.length - vis.length})</button></div>` : ""}`
+      : `<div class="vacio">Ningún paciente cumple esos filtros.</div>`}</div>`;
   engancharOrden(); engancharAlt(z); engancharVistaBtns(z);
-  const m = document.getElementById("mas"); if (m) m.onclick = () => { S.limite += 300; pintarZona(); };
-  document.getElementById("exp").onclick = () => exportar(lista);
+  const m = document.getElementById("mas"); if (m) m.onclick = () => { S.limite += 150; pintarZona(); };
+  z.querySelectorAll("[data-portal]").forEach(b => b.onclick = () => { sessionStorage.setItem("medicyn_portal_nro", b.dataset.portal); location.href = "portal.html"; });
+  document.getElementById("exp").onclick = () => exportar(lista.flatMap(p => p.meds));
 }
+// "levotiroxina 100 mcg · comprimido": lo que el paciente tiene que tomar, sin marca.
+const presTexto = r => {
+  const c = r._conc.verificar ? "concentración a verificar" : r._conc.texto;
+  // en las combinaciones la concentración ya trae los nombres de cada droga
+  const conNombres = /[a-záéíóúñ]{3,}/i.test(String(c).replace(/\b(mcg|mg|ml|ui|dosis|g|h|pct)\b/gi, ""));
+  return [conNombres ? "" : (r.droga || ""), c, r._forma.texto].filter(Boolean).join(" · ");
+};
 
 function pintarProductos() {
   const g = new Map();
@@ -906,18 +1017,17 @@ function pintarProductos() {
   });
   const z = document.getElementById("zona");
   z.innerHTML = avisoDesglose() + `
-    <div class="resumen"><span><b>${num(lista.filter(r => r.producto).length)}</b> productos${lista.some(r => !r.producto) ? ` (+ ${num(lista.find(r => !r.producto).renglones)} renglones sin producto escrito en el Anexo)` : ""} · <b>${num(lista.reduce((t, r) => t + (r.producto ? r.dosis_total : 0), 0))}</b> unid./mes · ${num(lista.filter(r => r.disp === "stock").length)} con stock · ${num(lista.filter(r => r.disp === "reemplazo").length)} sin stock con equivalente exacto · ${num(lista.filter(r => r.disp === "falta" || r.disp === "verificar").length)} sin stock ni equivalente exacto</span>
+    <div class="resumen"><span><b>${num(lista.filter(r => r.producto).length)}</b> productos${lista.some(r => !r.producto) ? ` (+ ${num(lista.find(r => !r.producto).afiliados)} pacientes sin producto escrito en el Anexo)` : ""} · <b>${num(lista.reduce((t, r) => t + (r.producto ? r.dosis_total : 0), 0))}</b> unid./mes · ${num(lista.filter(r => r.disp === "stock").length)} con stock · ${num(lista.filter(r => r.disp === "reemplazo").length)} sin stock con equivalente exacto · ${num(lista.filter(r => r.disp === "falta" || r.disp === "verificar").length)} sin stock ni equivalente exacto</span>
       <button class="btn-sec" id="exp">Descargar lo filtrado (CSV)</button></div>
     <div class="tabla-wrap">${lista.length ? `<table class="t"><thead><tr>
-      ${th("producto", "Producto")}${th("droga", "Droga (AlfaBeta)")}${th("renglones", "Renglones", "num angosto")}${th("afiliados", "Afiliados", "num angosto")}
+      ${th("producto", "Producto")}${th("droga", "Droga (AlfaBeta)")}${th("afiliados", "Pacientes", "num angosto")}
       ${th("dosis_total", "Unid. /mes", "num angosto")}<th>Cobertura</th>${th("stock", "Stock", "num")}${th("disp", "Disponibilidad")}
     </tr></thead><tbody>${lista.map(r => `<tr>
       <td>${celdaProducto(r)}</td>
       <td class="sub">${r.droga ? `<button class="lnk" data-dr="${esc(r._dk)}" title="Ver todo lo que es ${esc(r.droga)}">${esc(r.droga)}</button>` : ""}</td>
-      <td class="num">${r.renglones}</td>
       <td class="num">${r.afiliados}</td>
       <td class="num">${num(r.dosis_total)}</td>
-      <td>${r.c100 ? `<span class="chip c100">100% × ${r.c100}</span> ` : ""}${r.c40 ? `<span class="chip c40">40% × ${r.c40}</span>` : ""}${r.revisar ? ` <span class="chip cwarn">${r.revisar} a revisar</span>` : ""}</td>
+      <td>${r.c100 ? `<span class="chip c100">100% · ${r.c100} pac.</span> ` : ""}${r.c40 ? `<span class="chip c40">40% · ${r.c40} pac.</span>` : ""}${r.revisar ? ` <span class="chip cwarn">${r.revisar} a revisar</span>` : ""}</td>
       <td class="num">${r.catalogo_id ? `<span class="${r.stock > 0 ? "stockok" : "stock0"}">${num(r.stock)}</span>` : ""}</td>
       <td class="disp">${celdaDisp(r)}</td></tr>`).join("")}</tbody></table>` : `<div class="vacio">Ningún producto cumple esos filtros.</div>`}</div>`;
   engancharOrden(); engancharAlt(z); engancharVistaBtns(z);
@@ -931,13 +1041,13 @@ function engancharVistaBtns(z) { z.querySelectorAll("button[data-vista]").forEac
 /* ---------- exportar (se arma en el navegador, no sale a ningún servicio) ---------- */
 function exportar(lista, porProducto) {
   const cols = porProducto
-    ? [["Producto (Anexo)", r => r.producto], ["Código Odoo", r => r.codigo], ["Producto Odoo", r => r.nombre], ["Droga", r => r.droga], ["Renglones", r => r.renglones], ["Afiliados", r => r.afiliados], ["Unid./mes", r => r.dosis_total], ["Al 100%", r => r.c100], ["Al 40%", r => r.c40], ["Stock", r => r.stock], ["Disponibilidad", r => DISP[r.disp].t], ["Equivalentes exactos", r => r.exactas], ["Exactos con stock", r => r.exactas_stock]]
-    : [["Fila", r => r.fila], ["Hoja", r => r.hoja], ["N° afiliado", r => r.nro], ["Afiliado", r => r.afiliado], ["Diagnóstico", r => r.diagnostico], ["Producto (Anexo)", r => r.producto], ["Código Odoo", r => r.codigo], ["Producto Odoo", r => r.nombre], ["Dosis/mes", r => r.dosis], ["Desde", r => fecha(r.desde)], ["Hasta", r => fecha(r.hasta)], ["Cobertura", r => r.cobertura], ["Estado cobertura", r => r.cob_estado], ["Observación", r => r.obs], ["Stock", r => r.stock], ["Disponibilidad", r => DISP[r.disp].t], ["Equivalentes exactos", r => r.exactas], ["Exactos con stock", r => r.exactas_stock]];
+    ? [["Producto (Anexo)", r => r.producto], ["Código Odoo", r => r.codigo], ["Producto Odoo", r => r.nombre], ["Droga", r => r.droga], ["Pacientes", r => r.afiliados], ["Unid./mes", r => r.dosis_total], ["Al 100%", r => r.c100], ["Al 40%", r => r.c40], ["Stock", r => r.stock], ["Disponibilidad", r => DISP[r.disp].t], ["Equivalentes exactos", r => r.exactas], ["Exactos con stock", r => r.exactas_stock]]
+    : [["N° afiliado", r => r.nro], ["Afiliado", r => r.afiliado], ["Diagnóstico", r => r.diagnostico], ["Medicación (presentación exacta)", r => r.producto ? presTexto(r) : ""], ["Producto (Anexo)", r => r.producto], ["Código Odoo", r => r.codigo], ["Producto Odoo", r => r.nombre], ["Dosis/mes", r => r.dosis], ["Desde", r => fecha(r.desde)], ["Hasta", r => fecha(r.hasta)], ["Cobertura", r => r.cobertura], ["Estado cobertura", r => r.cob_estado], ["Observación", r => r.obs], ["Stock", r => r.stock], ["Disponibilidad", r => DISP[r.disp].t], ["Equivalentes exactos", r => r.exactas], ["Exactos con stock", r => r.exactas_stock], ["Renglones del Anexo", r => (r._lineas || []).map(l => l.fila + " (h." + l.hoja + ")").join(", ")]];
   const q = v => { const s = v == null ? "" : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const csv = "﻿" + cols.map(c => c[0]).join(";") + "\n" + lista.map(r => cols.map(c => q(c[1](r))).join(";")).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
-  a.download = `medicyn-${porProducto ? "productos" : "renglones"}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `medicyn-${porProducto ? "productos" : "pacientes"}-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
@@ -1000,7 +1110,7 @@ function pintarVentana() {
       <div><div class="k">Forma farmacéutica</div><div class="v">${esc(b.forma_anmat || b.forma_ab || "—")}</div></div>
       <div><div class="k">Droga (AlfaBeta)</div><div class="v">${esc(b.droga || "—")}</div></div>
       <div><div class="k">Vía · Certificado</div><div class="v">${esc(b.via || "—")} · ${esc(b.certificado || "—")}</div></div>
-      <div><div class="k">En el Anexo</div><div class="v">${renglones.length} renglón(es) · ${num(renglones.reduce((s, r) => s + (+r.dosis || 0), 0))} unid./mes</div></div>
+      <div><div class="k">En el Anexo</div><div class="v">${plural(new Set(renglones.map(pacK)).size, "paciente", "pacientes")} · ${num(renglones.reduce((s, r) => s + (+r.dosis || 0), 0))} unid./mes</div></div>
     </div>
     ${(b.avisos || []).map(x => `<div class="aviso">⚠ ${esc(x)}</div>`).join("")}
     <div class="vtools"><label><input type="checkbox" id="solo-stock" ${ALT._soloStock ? "checked" : ""}> Mostrar sólo los que tienen stock</label>
@@ -1023,7 +1133,7 @@ async function pintarVincular() {
     Se proponen primero los de la <b>misma marca</b>. Mirá la droga de cada candidato: <b>lo marcado en rojo (otra marca u otra concentración) no es el mismo producto</b>. Si el producto no está dado de alta, tocá <b>No está en el catálogo</b>.</div>
     ${lista.some(p => !p._hecho) ? lista.map((p, i) => p._hecho ? "" : `<div class="pend" data-i="${i}">
       <div class="t">${esc(p.producto)}</div>
-      <div class="n">${p.renglones} renglón(es) · ${esc(p.nota || "")}</div>
+      <div class="n">${plural(new Set(S.filas.filter(r => r.producto === p.producto).map(pacK)).size, "paciente", "pacientes")} · ${esc(p.nota || "")}</div>
       ${(p.candidatos || []).map(c => `<label class="cand"><input type="radio" name="c${i}" value="${c.id}">
         <span><b>${esc(c.nombre)}</b> <span class="sub">${esc(c.droga || "")} · stock ${num(c.stock)}${c.activo ? "" : " · ARCHIVADO"}</span>
         ${c.marca === "distinta" ? ` <span class="chip cbad">otra marca</span>` : ""}${c.concentracion === "distinta" ? ` <span class="chip cbad">otra concentración</span>` : c.concentracion === "igual" ? ` <span class="chip cok">misma concentración</span>` : ""}</span></label>`).join("")}
@@ -1058,6 +1168,103 @@ async function pintarVincular() {
     guardar(i, +sel.value, null);
   });
   z.querySelectorAll("[data-no]").forEach(b => b.onclick = () => guardar(b.dataset.no, null, "Revisado: no está en el catálogo"));
+}
+
+/* ---------- elegir el producto que entrega la droguería ----------
+   Uno solo por presentación exacta. Candidatos: los productos de esa presentación
+   que figuran en el Anexo y sus equivalentes EXACTOS de otros laboratorios (misma
+   droga, concentración y forma), con el stock de hoy. Lo que se busca a mano en el
+   catálogo queda marcado para verificar: no está comprobado que sea equivalente. */
+let OF = null;
+async function abrirOferta(key) {
+  const filas = S.filas.filter(r => r._pk === key && r.producto);
+  if (!filas.length) return;
+  const m = new Map();
+  filas.forEach(r => {
+    if (!r.catalogo_id) return;
+    const x = m.get(r.catalogo_id) || {id: r.catalogo_id, codigo: r.codigo, nombre: r.nombre, lab: r.lab, stock: r.stock, activo: r.activo, origen: "anexo", pac: new Set()};
+    x.pac.add(pacK(r)); m.set(r.catalogo_id, x);
+  });
+  const actual = S.ofertas.get(key);
+  OF = {key, pres: presTexto(filas[0]), pac: new Set(filas.map(pacK)).size, actual, cargando: true,
+        cands: [...m.values()].map(x => ({...x, pac: x.pac.size})), elegido: actual ? +actual.catalogo_id : null, busca: null};
+  if (actual && !OF.cands.some(c => c.id === +actual.catalogo_id))
+    OF.cands.push({id: +actual.catalogo_id, codigo: actual.codigo, nombre: actual.nombre, lab: actual.lab, stock: actual.stock, activo: actual.activo, origen: "elegido"});
+  cerrarVentana();
+  const v = document.createElement("div");
+  v.className = "velo"; v.id = "velo";
+  v.innerHTML = `<div class="ventana" role="dialog" aria-modal="true"></div>`;
+  document.body.appendChild(v);
+  v.onclick = e => { if (e.target === v) cerrarVentana(); };
+  document.addEventListener("keydown", escCerrar);
+  pintarOferta();
+  const base = OF.cands.find(c => c.origen === "anexo" && c.activo) || OF.cands.find(c => c.origen === "anexo");
+  if (base) {
+    try {
+      const a = await rpc("medicyn_alternativas", {p_id: base.id});
+      (a.alternativas || []).filter(x => x.nivel === "exacta").forEach(x => {
+        if (!OF.cands.some(c => c.id === +x.id)) OF.cands.push({id: +x.id, codigo: x.codigo, nombre: [x.marca, x.envase].filter(Boolean).join(" - "), lab: x.lab, stock: x.stock, activo: true, origen: "exacta", avisos: x.avisos || []});
+      });
+    } catch (e) { OF.errAlt = e.message; }
+  }
+  OF.cargando = false; pintarOferta();
+}
+const ORIGEN = {anexo: ["figura en el Anexo", "cgris"], exacta: ["equivalente exacto", "cok"], elegido: ["elegido antes", "cgris"], busca: ["a verificar: buscado a mano", "cwarn"]};
+function pintarOferta() {
+  const w = document.querySelector("#velo .ventana"); if (!w || !OF) return;
+  const prec = document.getElementById("of-precio"), nota = document.getElementById("of-nota");
+  const precio = prec ? prec.value : (OF.actual && OF.actual.precio_pactado) || "", notaV = nota ? nota.value : (OF.actual && OF.actual.nota) || "";
+  const lista = OF.cands.slice().sort((a, b) => (+(b.stock > 0) - +(a.stock > 0)) || ((b.pac || 0) - (a.pac || 0)) || String(a.nombre).localeCompare(String(b.nombre), "es"));
+  const fila = c => `<tr class="${+c.stock > 0 ? "" : "sin"}"><td><label class="ofr"><input type="radio" name="of" value="${c.id}" ${OF.elegido === c.id ? "checked" : ""}>
+      <span><b>${esc(c.nombre || "")}</b>${c.activo === false ? ` <span class="chip cbad">archivado</span>` : ""}${(c.avisos || []).map(x => `<div class="av">⚠ ${esc(x)}</div>`).join("")}</span></label></td>
+    <td class="sub">${esc(c.lab || "")}</td><td><code>${esc(c.codigo || "")}</code></td>
+    <td><span class="chip ${ORIGEN[c.origen][1]}">${ORIGEN[c.origen][0]}</span>${c.pac ? `<div class="sub">${plural(c.pac, "paciente lo tiene recetado", "pacientes lo tienen recetado")}</div>` : ""}</td>
+    <td class="num"><span class="${+c.stock > 0 ? "stockok" : "stock0"}">${num(c.stock)}</span></td></tr>`;
+  w.innerHTML = `<button class="cerrar" aria-label="Cerrar">×</button>
+    <h2 style="margin:0 0 4px">Producto a entregar</h2>
+    <div class="ofpres"><b>${esc(OF.pres)}</b> · ${plural(OF.pac, "paciente", "pacientes")}</div>
+    <p class="exp">Elegí <b>un solo producto</b> para todos los pacientes de esta presentación: es el que van a retirar, sea cual sea la marca recetada.
+      Se proponen los que figuran en el Anexo y sus equivalentes exactos de otros laboratorios, con el stock de hoy.</p>
+    ${OF.cargando ? `<div class="cargando-v">Buscando equivalentes exactos…</div>` : ""}${OF.errAlt ? `<div class="aviso malo">No se pudieron traer los equivalentes: ${esc(OF.errAlt)}</div>` : ""}
+    ${lista.length ? `<table class="alt"><thead><tr><th>Producto</th><th>Laboratorio</th><th>Código</th><th>De dónde sale</th><th class="num">Stock</th></tr></thead><tbody>${lista.map(fila).join("")}</tbody></table>`
+      : (OF.cargando ? "" : `<div class="aviso">Ningún producto de esta presentación está vinculado al catálogo. Buscalo abajo.</div>`)}
+    <div class="ofbusca"><input type="search" id="of-q" placeholder="¿Lo conseguís de un proveedor y no está arriba? Buscalo en el catálogo (nombre o código)" value="${esc(OF.q || "")}">
+      ${OF.busca ? (OF.busca.length ? `<table class="alt"><tbody>${OF.busca.map(c => fila({...c, origen: "busca"})).join("")}</tbody></table>` : `<div class="sub">Sin resultados.</div>`) : ""}</div>
+    <div class="ofpie">
+      <label>Precio pactado con Medicyn (opcional) <input type="number" id="of-precio" min="0" step="0.01" value="${esc(precio)}" placeholder="si no, PVP AlfaBeta"></label>
+      <label>Nota <input type="text" id="of-nota" value="${esc(notaV)}" placeholder="proveedor, condiciones…"></label>
+    </div>
+    <div class="ofbtn">${OF.actual ? `<button class="btn-sec" id="of-quitar">Quitar el producto elegido</button>` : ""}<button class="btn-sec" id="of-cancel">Cancelar</button>
+      <button class="btn-alt fuerte" id="of-ok" ${OF.elegido ? "" : "disabled"}>Confirmar</button></div>
+    <div id="of-err"></div>`;
+  w.querySelector(".cerrar").onclick = cerrarVentana;
+  w.querySelector("#of-cancel").onclick = cerrarVentana;
+  w.querySelectorAll("input[name=of]").forEach(i => i.onchange = () => {
+    OF.elegido = +i.value;
+    const b = (OF.busca || []).find(c => c.id === OF.elegido);
+    if (b && !OF.cands.some(c => c.id === b.id)) { OF.cands.push({...b, origen: "busca"}); OF.busca = null; OF.q = ""; pintarOferta(); return; }
+    w.querySelector("#of-ok").disabled = false;
+  });
+  const q = w.querySelector("#of-q");
+  q.oninput = EYG.debounce(async () => {
+    OF.q = q.value;
+    if (q.value.trim().length < 3) { OF.busca = null; pintarOferta(); return; }
+    try { const r = await rpc("medicyn_buscar_catalogo", {q: q.value}); OF.busca = r.filter(c => !OF.cands.some(x => x.id === +c.id)).map(c => ({...c, id: +c.id})).slice(0, 15); }
+    catch (e) { OF.busca = []; }
+    pintarOferta(); const q2 = document.getElementById("of-q"); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length);
+  }, 300);
+  const guardar = async catId => {
+    const err = w.querySelector("#of-err"); err.innerHTML = "";
+    const c = OF.cands.find(x => x.id === catId);
+    if (catId && c && c.origen === "busca" && !confirm("Este producto lo buscaste a mano: no está comprobado que sea la misma droga, concentración y forma que " + OF.pres + ". ¿Lo confirmás igual?")) return;
+    try {
+      const pr = w.querySelector("#of-precio").value;
+      await rpc("medicyn_ofrecer", {p_clave: OF.key, p_texto: OF.pres, p_catalogo_id: catId, p_precio: pr ? +pr : null, p_nota: w.querySelector("#of-nota").value.trim() || null});
+      await cargarOfertas(); cerrarVentana(); pintarZona();
+    } catch (e) { err.innerHTML = `<div class="aviso malo">No se pudo guardar: ${esc(e.message)}</div>`; }
+  };
+  w.querySelector("#of-ok").onclick = () => OF.elegido && guardar(OF.elegido);
+  const qt = w.querySelector("#of-quitar"); if (qt) qt.onclick = () => guardar(null);
 }
 
 /* ---------- arranque ---------- */
