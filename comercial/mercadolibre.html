@@ -278,7 +278,7 @@ async function pintarSimMotor(cu, todas){
       <td>${rs.map(x=>`${x.ok?"✔":"✖"} ${esc(opTxt(x))}`).join("<br>")}${pb?`<br>${(pb.resultados||[]).map(x=>`${x.ok?"✔":"✖"} plan B: ${esc(opTxt(x))}`).join("<br>")}`:""}${a.nota?`<br><small style="color:var(--gris2)">${esc(a.nota)}</small>`:""}</td>
       <td><span class="pill ${a.ok?"ok":"bad"}">${a.ok?"OK":"con error"}</span></td></tr>`; }).join("")}
     </tbody></table></div></div>`;
-  const escrituraHtml = cfg ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--linea,#e3e8e6)"><b>Escritura en Mercado Libre:</b> ${cfg.activo ? `<span class="pill warn">PRENDIDA</span> cada 3 h aplica la simulación` : `<span class="pill neu">APAGADA</span> no se cambia nada en ML`} · límites: ${cfg.max_items_dia} publicaciones por día, suba hasta ${cfg.max_subida_pct} % y baja hasta ${cfg.max_bajada_pct} % por vez (más que eso queda a mano). Al <b>subir</b>, ML no acepta lista más alta + descuento en el momento (lo toma como precio no creíble): se sube directo al precio final.
+  const escrituraHtml = cfg ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--linea,#e3e8e6)"><b>Escritura en Mercado Libre:</b> ${cfg.activo ? `<span class="pill warn">PRENDIDA</span> cada 3 h aplica la simulación` : `<span class="pill neu">APAGADA</span> no se cambia nada en ML`} · límites: ${cfg.max_items_dia} publicaciones por día, suba hasta ${cfg.max_subida_pct} % y baja hasta ${cfg.max_bajada_pct} % por vez (un cambio más grande se hace de a pasos, una corrida tras otra). Al <b>subir</b>, ML no acepta lista más alta + descuento en el momento (lo toma como precio no creíble): se sube directo al precio final.
     <button class="btn" id="simEnsayo" style="padding:3px 10px;font-size:12px;margin-left:8px">Ensayo de escritura</button>
     <button class="btn" id="simOnOff" style="padding:3px 10px;font-size:12px;margin-left:4px">${cfg.activo ? "Apagar la escritura" : "Prender la escritura"}</button>
     ${ultimosHtml}
@@ -1129,7 +1129,10 @@ async function leerComp(){
       if((h.data||[]).length < 1000) break;
     }
     const reglas = {}; for(const r of (rg.data||[])) reglas[r.item_id] = r;
-    D.comp = { ts, filas: fx.data||[], hist, reglas };
+    // último cambio real hecho por el motor en cada publicación (8 días): las que no son de catálogo bajan una vez por semana
+    const ap = await sb.from("ml_motor_aplicado").select("item_id,ts").eq("ensayo",false).eq("ok",true).gte("ts", new Date(Date.now()-8*86400e3).toISOString());
+    const ultCambio = {}; for(const a of (ap.data||[])) ultCambio[a.item_id] = Math.max(ultCambio[a.item_id]||0, new Date(a.ts).getTime());
+    D.comp = { ts, filas: fx.data||[], hist, reglas, ultCambio };
   }catch(e){ D.compErr = String(e.message||e); D.comp = null; }
 }
 async function releerReglas(){
@@ -1329,6 +1332,12 @@ function accionMotor(r){
     return { k:"mantener", cls:"neu", t:`Mantener: para ganar piden ${r.ganar!=null?money(r.ganar)+" ("+pctTxt(r.gGanar,r.ganar)+")":"—"}, debajo del piso ${money(pisoReal)}${envDia?" · el que gana tiene envío en el día":""}` };
   }
   if(v < pMin-0.5) return { k:"subir", cls:"bad", p:pMin, t:`Deja ${pctTxt(r.gHoy,v)}: subir al piso ${money(pMin)}${zmTxt}` };
+  // no es de catálogo (11/12): sin ventas y >10 % arriba del objetivo → bajar 10 % por semana (igual que motor.ts: cambiar en los dos lados)
+  if(x.estado==="sin_catalogo" && !(+x.vendidas>0) && pObj && v > pObj*1.1){
+    const hace = Date.now() - ((D.comp.ultCambio||{})[x.item_id]||0);
+    if(hace < 7*86400e3) return { k:"mantener", cls:"neu", t:`Sin catálogo y sin ventas: se bajó hace ${Math.floor(hace/86400e3)} días, se espera una semana para ver si vende` };
+    return { k:"bajar", cls:"warn", p:Math.max(pObj, pisoReal, Math.round(v*0.9)), t:`Sin catálogo y sin ventas: bajar 10 % hacia el objetivo ${money(pObj)} (hoy ${pctTxt(r.gHoy,v)})` };
+  }
   if(pObj && v < pObj-0.5) return { k:"subir", cls:"warn", p:pObj, t:`Subir al objetivo ${money(pObj)} (hoy ${pctTxt(r.gHoy,v)})${zmTxt}` };
   return { k:"mantener", cls:"ok", t:`Mantener: deja ${pctTxt(r.gHoy,v)}${zmTxt}` };
 }
@@ -1386,7 +1395,7 @@ function pintarComp(cu){
 }
 function filaComp(r){
   const x=r.x, ab=ST.abiertaC===x.item_id, yo = x.ganador_item===x.item_id;
-  const EST = {winning:["ok","ganando"],competing:["bad","perdiendo"],sharing_first_place:["warn","comparte el 1.º"],listed:["neu","sin competencia"],error:["neu","sin dato"]}[x.estado]||["neu",x.estado||"—"];   // como en el panel de ML
+  const EST = {winning:["ok","ganando"],competing:["bad","perdiendo"],sharing_first_place:["warn","comparte el 1.º"],listed:["neu","sin competencia"],sin_catalogo:["neu","no es de catálogo"],error:["neu","sin dato"]}[x.estado]||["neu",x.estado||"—"];   // como en el panel de ML
   const vis = {maximum:"se lleva casi todas las visitas",medium:"comparte las visitas",minimum:"casi no recibe visitas"}[x.visitas]||"";
   let h = `<tr class="fila" data-id="${esc(x.item_id)}">
     <td class="tit"><a href="https://articulo.mercadolibre.com.ar/${esc(x.item_id.replace(/^MLA/,"MLA-"))}" target="_blank" rel="noopener">${esc(x.titulo)}</a><div class="tags"><span class="pill ${EST[0]}" title="${esc(vis)}">${EST[1]}</span>${r.cambio?`<span class="pill neu" title="Hace 24 h: ${esc(r.cambio.estado||"")} · para ganar ${r.cambio.precio_ganar?money(r.cambio.precio_ganar):"—"}">cambió</span>`:""}</div>${r.c.pr?`<small>↳ ${esc(r.c.pr.display_name)}${r.c.factor!==1?" × "+r.c.factor:""}</small>`:""}</td>
@@ -1552,7 +1561,7 @@ function pintarMotor(cu){
 }
 function filaMotor(r){
   const x=r.x;
-  const EST = {winning:["ok","ganando"],competing:["bad","perdiendo"],sharing_first_place:["warn","comparte el 1.º"],listed:["neu","sin competencia"],error:["neu","sin dato"]}[x.estado]||["neu",x.estado||"—"];
+  const EST = {winning:["ok","ganando"],competing:["bad","perdiendo"],sharing_first_place:["warn","comparte el 1.º"],listed:["neu","sin competencia"],sin_catalogo:["neu","no es de catálogo"],error:["neu","sin dato"]}[x.estado]||["neu",x.estado||"—"];
   const ROLC = {gancho:"warn", volumen:"neu", margen:"ok"}[r.RG.rol]||"neu";
   const mg = (g,p,A)=> g==null||!p ? "" : `<br><small class="${g<0?"neg":""}" style="${g<0?"":"color:var(--gris2)"}"${A&&A.est?` title="Aproximado: a este precio ${[A.fijoEst?"el cargo fijo es el de la tabla de ML para ese tramo":"",A.envEst?"el envío gratis no está en la foto y se toma "+money(ENVIO_EST):""].filter(Boolean).join(" y ")}"`:""}>${A&&A.est?"≈ ":""}${pctTxt(g,p)}</small>`;
   return `<tr class="fila" data-id="${esc(x.item_id)}">
