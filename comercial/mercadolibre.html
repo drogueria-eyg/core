@@ -1001,8 +1001,13 @@ function tasasReales(){
       for(const v of B.liq){ const its = v.items||[], tq = its.reduce((a,i)=>a+(+i.q||0),0)||1; for(const it of its){ uLiq[it.id] = (uLiq[it.id]||0) + (+it.q||0); vPub[it.id] = (vPub[it.id]||0) + (+v.precio||0)*(+it.q||0)/tq; } }
       let pubAsig = 0; for(const id in gasto) if(uLiq[id]) pubAsig += gasto[id];
       const resto = (B.publi - pubAsig)/B.ventas*100;
+      // comisión (+ cuotas) que ML cobró DE VERDAD en las ventas de un solo producto: en promociones o en
+      // Premium suele ser bastante menos que la tarifa que informa (Ensure Premium 18,9 % real vs 28,4 %).
+      const cS = {}, cP = {}, cN = {};
+      for(const v of B.liq){ const its = v.items||[]; if(its.length!==1 || !(+v.precio>0)) continue; const id = its[0].id; cS[id] = (cS[id]||0) + (+v.comision||0) + (+v.cuotas||0); cP[id] = (cP[id]||0) + (+v.precio); cN[id] = (cN[id]||0) + 1; }
       t = { imp:(B.impPeriodo + B.ret)/B.ventas*100, aparte:(B.aparte + B.full)/B.ventas*100, pubCuenta:B.publi/B.ventas*100,
-            pubDe: id => resto + ((gasto[id] && uLiq[id] && vPub[id]) ? gasto[id]/vPub[id]*100 : 0), label:(rango().label||"el período") };
+            pubDe: id => resto + ((gasto[id] && uLiq[id] && vPub[id]) ? gasto[id]/vPub[id]*100 : 0), label:(rango().label||"el período"),
+            comDe: id => cN[id] >= 3 ? { pct: cS[id]/cP[id]*100, n: cN[id] } : null };
     }
   }catch(e){ t = null; }
   _tasas = { g:D.g, v:D.ventas, t };
@@ -1010,24 +1015,26 @@ function tasasReales(){
 }
 function tasasDe(x){
   const P = paramsCuenta(), T = tasasReales();
-  return T ? { imp:T.imp, pub:T.pubDe(x.item_id), aparte:T.aparte, real:true } : { imp:P.imp, pub:P.pub, aparte:P.aparte, real:false };
+  return T ? { imp:T.imp, pub:T.pubDe(x.item_id), aparte:T.aparte, com:T.comDe(x.item_id), real:true } : { imp:P.imp, pub:P.pub, aparte:P.aparte, com:null, real:false };
 }
 function margenA(p, x, costo){
   const P = paramsCuenta(), cg = x.cargos_hoy||{}, p0 = +x.precio_venta||+x.precio||p;
   const fijo = (tramoDe(p)===tramoDe(p0) && cg.fijo!=null) ? +cg.fijo : FIJO_TRAMOS[tramoDe(p)][1];
-  const ml = p*(+cg.pct||0)/100 + fijo;   // pct ya incluye las cuotas de Premium
+  const TX = tasasDe(x);
+  const pctCom = TX.com ? TX.com.pct : (+cg.pct||0);   // la que ML cobró en el período (3+ ventas) o la tarifa que informa hoy (incluye cuotas de Premium)
+  const ml = p*pctCom/100 + fijo;
   const envEst = p>=P.umbral && !(+x.envio_costo>0);
   const env = p>=P.umbral ? (+x.envio_costo>0 ? +x.envio_costo : ENVIO_EST) : 0;
-  const TX = tasasDe(x), imp = p*TX.imp/100, pub = p*TX.pub/100, ap = p*TX.aparte/100;
+  const imp = p*TX.imp/100, pub = p*TX.pub/100, ap = p*TX.aparte/100;
   const gan = costo==null ? null : p - ml - env - imp - pub - ap - costo;
-  return { p, ml, fijo, env, envEst, imp, pub, ap, gan, m: (gan==null || !p) ? null : gan/p };
+  return { p, ml, fijo, env, envEst, imp, pub, ap, gan, pctCom, comMedida: !!TX.com, m: (gan==null || !p) ? null : gan/p };
 }
 /* El precio más bajo que deja ese margen (recorre de a $10: el cargo fijo y el envío dependen del precio). */
 const _precioPara = new Map();
 function precioPara(x, costo, mPct){
   if(costo==null || mPct==null) return null;
   const P = paramsCuenta(), cg = x.cargos_hoy||{};
-  const TX = tasasDe(x), key = [x.item_id, costo, mPct, x.precio_venta, cg.pct, cg.fijo, x.envio_costo, TX.imp, TX.pub, TX.aparte, P.umbral].join("|");
+  const TX = tasasDe(x), key = [x.item_id, costo, mPct, x.precio_venta, cg.pct, cg.fijo, x.envio_costo, TX.imp, TX.pub, TX.aparte, TX.com?TX.com.pct:"", P.umbral].join("|");
   if(_precioPara.has(key)) return _precioPara.get(key);
   const m = mPct/100, hasta = Math.max(400000, costo*6);
   let res = null;
@@ -1311,7 +1318,7 @@ function pintarMotor(cu){
   const kpi=(k,lb,v,sub,cl)=>`<div class="kpi" ${k?`data-f="${k}"`:""}><div class="lb">${lb}</div><div class="vl ${cl||""}">${v}</div>${sub}</div>`;
   const hace = Math.round((Date.now()-new Date(C.ts).getTime())/60000);
   cu.innerHTML = `
-    <div class="nota"><b>Fase 0: el motor calcula y sugiere; no cambia ningún precio en Mercado Libre.</b> Foto de hace ${hace<1?"menos de un minuto":hace+" min"}. Para cada publicación: el <b>piso</b> (precio más bajo que deja el margen mínimo de su rol), el <b>objetivo</b>, la <b>lista</b> con el descuento visible y qué haría el motor. ${(()=>{ const T = tasasReales(); return T ? `Margen = la misma cuenta de la ganancia real de Ventas y Publicaciones, al precio y costo de hoy: comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos que se van medidos en ${esc(T.label)} (${pctN(T.imp)}: percepciones + retenciones), cargos aparte (${pctN(T.aparte)}), la publicidad de cada publicación y el costo de hoy en Odoo. La columna <b>Vendido</b> es el margen real de lo que ya se vendió en el período. Si Vendido y Precio hoy no coinciden es por algo concreto: cambió el precio, el costo del lote vendido no es el de hoy, ML cobró menos comisión en alguna promoción, o la retención no se aplicó en todas las ventas (hoy se proyecta con el promedio de la cuenta).` : `Margen = comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos (${pctN(P.imp)}), publicidad (${pctN(P.pub)}), cargos aparte (${pctN(P.aparte)}) y el costo de hoy en Odoo: los parámetros de la cuenta, porque el período cargado no tiene ventas suficientes para medir.`; })()}
+    <div class="nota"><b>Fase 0: el motor calcula y sugiere; no cambia ningún precio en Mercado Libre.</b> Foto de hace ${hace<1?"menos de un minuto":hace+" min"}. Para cada publicación: el <b>piso</b> (precio más bajo que deja el margen mínimo de su rol), el <b>objetivo</b>, la <b>lista</b> con el descuento visible y qué haría el motor. ${(()=>{ const T = tasasReales(); return T ? `Margen = la misma cuenta de la ganancia real de Ventas y Publicaciones, al precio y costo de hoy: comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos que se van medidos en ${esc(T.label)} (${pctN(T.imp)}: percepciones + retenciones), cargos aparte (${pctN(T.aparte)}), la publicidad de cada publicación y el costo de hoy en Odoo. La columna <b>Vendido</b> es el margen real de lo que ya se vendió en el período. Si Vendido y Precio hoy no coinciden es por algo concreto: cambió el precio, el costo del lote vendido no es el de hoy, ML cobró menos comisión en alguna promoción, o la retención no se aplicó en todas las ventas (hoy se proyecta con el promedio de la cuenta). La comisión es la que ML cobró de verdad en el período cuando la publicación tiene 3 ventas o más (marcada «com. real»); si no, la tarifa que informa ML.` : `Margen = comisión, cargo fijo, envío gratis (desde ${money(P.umbral)}), impuestos (${pctN(P.imp)}), publicidad (${pctN(P.pub)}), cargos aparte (${pctN(P.aparte)}) y el costo de hoy en Odoo: los parámetros de la cuenta, porque el período cargado no tiene ventas suficientes para medir.`; })()}
       <span style="display:inline-flex;gap:6px;margin-left:6px"><button class="btn" id="verReglasM" style="padding:3px 10px;font-size:12px">Ver todas las reglas</button></span></div>
     <div class="kpis" style="margin-bottom:16px">
       ${kpi("","Margen real del período", termoV, termo, termoCl)}
@@ -1349,7 +1356,7 @@ function filaMotor(r){
     <td class="tit"><a href="https://articulo.mercadolibre.com.ar/${esc(x.item_id.replace(/^MLA/,"MLA-"))}" target="_blank" rel="noopener">${esc(x.titulo)}</a><div class="tags"><span class="pill ${EST[0]}">${EST[1]}</span><span class="pill ${ROLC}" title="Rol ${esc(ROLES[r.RG.rol])}${r.RG.fRol==="automático"?" (automático: guantes o menos de $10.000 = gancho)":" (de la "+r.RG.fRol+")"}: ${esc(ROL_TXT[r.RG.rol]||"")}">${esc(ROLES[r.RG.rol])}${r.RG.fRol==="automático"?" · auto":""}</span>${x.tipo==="gold_pro"?`<span class="pill neu" title="Premium: comisión con cuotas sin interés incluida">Premium</span>`:""}</div>${r.c.pr?`<small>↳ ${esc(r.c.pr.display_name)}${r.c.factor!==1?" × "+r.c.factor:""}</small>`:""}</td>
     <td class="n co">${r.costo!=null?money(r.costo):costoPill(r.c)}</td>
     <td class="n">${r.vend?badgeMargen(r.vend.ganancia, r.vend.precioLiq, `Real del período: ${r.vend.ventas} venta${r.vend.ventas===1?"":"s"}, ${r.vend.unidades} u., ganancia real ${money(r.vend.ganancia)} sobre ${money(r.vend.precioLiq)} vendidos`)+`<br><small style="color:var(--gris2)">${r.vend.unidades} u.</small>`:`<small style="color:var(--gris2)">sin ventas</small>`}</td>
-    <td class="n">${money(r.venta)}${mg(r.gHoy,r.venta)}</td>
+    <td class="n" title="${r.hoy.comMedida?`Comisión ${pctN(r.hoy.pctCom)}: la que ML cobró en las ventas del período (${(x.cargos_hoy||{}).pct!=null?"la tarifa que informa hoy es "+pctN(+x.cargos_hoy.pct):""})`:`Comisión ${pctN(r.hoy.pctCom)}: la tarifa que informa ML hoy (menos de 3 ventas en el período para medirla)`}">${money(r.venta)}${mg(r.gHoy,r.venta)}${r.hoy.comMedida&&Math.abs(r.hoy.pctCom-(+(x.cargos_hoy||{}).pct||0))>=1?`<br><small style="color:var(--gris2)">com. ${pctN(r.hoy.pctCom)} real</small>`:""}</td>
     <td class="n">${r.ganar!=null?money(r.ganar)+mg(r.gGanar,r.ganar):"—"}</td>
     <td class="n">${r.pMin!=null?money(r.pMin):"—"}<br><small style="color:var(--gris2)">${pctN(r.RG.min)}</small></td>
     <td class="n">${r.pObj!=null?money(r.pObj):"—"}<br><small style="color:var(--gris2)">${pctN(r.RG.obj)}</small></td>
