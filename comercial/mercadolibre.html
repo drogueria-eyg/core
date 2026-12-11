@@ -1031,8 +1031,8 @@ const pctN = v => (Math.round(v*10)/10).toLocaleString("es-AR",{maximumFractionD
    Reglas (ml_competencia_reglas): cada campo sale del nivel más cercano que lo tenga:
    publicación > categoría > rol > general. Rol = el de la publicación, el de la categoría o el
    automático (guantes o menos de $10.000 = gancho; el resto, volumen). */
-const ROLES = { gancho:"Gancho", volumen:"Volumen", margen:"Margen" };
-const ROL_TXT = { gancho:"alta rotación y mucha competencia: se acepta poco margen", volumen:"compite y vende mucho: margen medio", margen:"poca competencia o pack propio: margen alto y tope de descuento" };
+const ROLES = { gancho:"Gancho", volumen:"Volumen", margen:"Margen", liquidar:"Liquidación" };
+const ROL_TXT = { gancho:"alta rotación y mucha competencia: se acepta poco margen", volumen:"compite y vende mucho: margen medio", margen:"poca competencia o pack propio: margen alto y tope de descuento", liquidar:"stock viejo que no se repone: se calcula con el costo del lote (lo que se pagó), no con el de reposición" };
 function rolAuto(x){ return (x.categoria==="MLA409140" || (+x.precio_venta||+x.precio||0) < 10000) ? "gancho" : "volumen"; }
 function paramsCuenta(){
   const g = (D.comp && D.comp.reglas["*"]) || {}, v = (k,d)=> nn(g[k])!=null ? nn(g[k]) : d;
@@ -1075,6 +1075,7 @@ function tasasReales(){
       const cS = {}, cP = {}, cN = {};
       for(const v of B.liq){ const its = v.items||[]; if(its.length!==1 || !(+v.precio>0)) continue; const id = its[0].id; cS[id] = (cS[id]||0) + (+v.comision||0) + (+v.cuotas||0); cP[id] = (cP[id]||0) + (+v.precio); cN[id] = (cN[id]||0) + 1; }
       t = { imp:(B.impPeriodo + B.ret)/B.ventas*100, aparte:(B.aparte + B.full)/B.ventas*100, pubCuenta:B.publi/B.ventas*100,
+            pubSinVenta: id => (gasto[id] > 0 && !uLiq[id]) ? gasto[id] : 0,
             pubDe: id => resto + ((gasto[id] && uLiq[id] && vPub[id]) ? gasto[id]/vPub[id]*100 : 0), label:(rango().label||"el período"),
             comDe: id => cN[id] >= 3 ? { pct: cS[id]/cP[id]*100, n: cN[id] } : null };
     }
@@ -1136,7 +1137,10 @@ function calcComp(x){
   // Es el costo de reponer, el que importa para decidir el precio que viene; las ventas ya hechas
   // siguen con el costo del lote que se estaba vendiendo (costoItem).
   const cOdoo = c.pr ? r2(costoProd(c.pr) * (c.factor||1)) : 0;
-  const costo = cOdoo>0 ? cOdoo : null;
+  // Liquidación (11/12/2026, Diego: «los repelentes se están liquidando porque son muy viejos»): no se
+  // vuelven a comprar, así que el costo que cuenta es el del lote que se vende (costo de venta), no el de reponer.
+  const cBase = RG.rol==="liquidar" && +c.unit>0 ? r2(+c.unit) : cOdoo;
+  const costo = cBase>0 ? cBase : null;
   const venta = +x.precio_venta || +x.precio || 0, ganar = x.precio_ganar!=null ? +x.precio_ganar : null, lista = +x.precio || venta;
   const A = p => margenA(p, x, costo);
   const hoy = A(venta), alG = ganar!=null ? A(ganar) : null;
@@ -1369,10 +1373,13 @@ function pintarMotor(cu){
   const todas = C.filas.filter(f=>pubVisible(f.item_id)).map(calcComp).map(r=>Object.assign(r, { ac: accionMotor(r), lsug: null })); todas.forEach(r=>r.lsug = listaSugerida(r));
   // margen REAL de lo vendido en el período, por publicación (la misma ganancia de Publicaciones)
   const VR = {}; if(D.g && !D.cargando && D.ventas) for(const x of pubsCalc(ventasCalc())) if(x.precioLiq>0) VR[x.id] = x;
+  // publicidad gastada en una publicación que no vendió nada en el período: no entra en su margen (no hay
+  // ventas sobre las que repartirla), así que se avisa al lado de la acción (11/12/2026).
+  { const TR = tasasReales(); if(TR) todas.forEach(r=>{ const gs = TR.pubSinVenta(r.x.item_id); if(gs>0){ r.ac = Object.assign({}, r.ac, { t: r.ac.t + ` · ojo: ${money(gs)} de publicidad en ${TR.label} sin ninguna venta` }); r.pubSV = gs; } }); }
   todas.forEach(r=>{ const v = VR[r.x.item_id]; r.vend = v || null; r.mVend = v ? v.ganancia/v.precioLiq : null; });
   ST.fM ??= "todas"; ST.qM ??= ""; ST.ordM ??= {k:"accion", d:1};
   const ORD_AC = { subir:1, bajar:2, promo:3, tantear:4, costo:5, mantener:6, nada:7 };
-  const F = { todas:()=>true, subir:r=>r.ac.k==="subir", bajar:r=>r.ac.k==="bajar"||r.ac.k==="promo", tantear:r=>r.ac.k==="tantear", mantener:r=>r.ac.k==="mantener", costo:r=>r.ac.k==="costo"||r.ac.k==="nada", gancho:r=>r.RG.rol==="gancho", volumen:r=>r.RG.rol==="volumen", margen:r=>r.RG.rol==="margen", zona:r=>!!r.zm };
+  const F = { todas:()=>true, subir:r=>r.ac.k==="subir", bajar:r=>r.ac.k==="bajar"||r.ac.k==="promo", tantear:r=>r.ac.k==="tantear", mantener:r=>r.ac.k==="mantener", costo:r=>r.ac.k==="costo"||r.ac.k==="nada", gancho:r=>r.RG.rol==="gancho", volumen:r=>r.RG.rol==="volumen", margen:r=>r.RG.rol==="margen", liquidar:r=>r.RG.rol==="liquidar", zona:r=>!!r.zm };
   const cnt = k=>todas.filter(F[k]).length;
   let L = todas.filter(F[ST.fM]||F.todas);
   const q = ST.qM.trim().toLowerCase(); if(q) L = L.filter(r=>(r.x.titulo+" "+r.x.item_id+" "+(r.c.pr?r.c.pr.display_name:"")).toLowerCase().includes(q));
@@ -1401,7 +1408,7 @@ function pintarMotor(cu){
     </div>
     <div class="tbar">
       <input type="search" id="qM" placeholder="Buscar publicación o producto de Odoo…" value="${esc(ST.qM)}">
-      <div class="chips">${[["todas","Todas"],["subir","Subir"],["bajar","Bajar / promo"],["tantear","Tantear suba"],["mantener","Mantener"],["zona","Pasando un corte"],["costo","Revisar"],["gancho","Gancho"],["volumen","Volumen"],["margen","Margen"]].map(([k,t])=>`<button class="chip ${ST.fM===k?"on":""}" data-f="${k}">${t} (${cnt(k)})</button>`).join("")}</div>
+      <div class="chips">${[["todas","Todas"],["subir","Subir"],["bajar","Bajar / promo"],["tantear","Tantear suba"],["mantener","Mantener"],["zona","Pasando un corte"],["costo","Revisar"],["gancho","Gancho"],["volumen","Volumen"],["margen","Margen"],["liquidar","Liquidación"]].map(([k,t])=>`<button class="chip ${ST.fM===k?"on":""}" data-f="${k}">${t} (${cnt(k)})</button>`).join("")}</div>
       <button class="btn" id="csvM" style="margin-left:auto">Descargar Excel</button>
     </div>
     ${avisoSoloAct(C.filas.length - todas.length)}${lineaFiltro(L.length, todas.length, "", ST.qM.trim())}
