@@ -245,16 +245,21 @@ function lineaFiltro(n, total, nombre, q){
    mide esta pantalla: se le mandan como mucho cada 3 h (ml_motor_tasas). Acá se muestra la última
    corrida y se compara con el cálculo de la pantalla: si no dan igual, algo quedó distinto. */
 const precioFinal = r => (["subir","bajar","tantear","promo"].includes(r.ac.k) && r.ac.p) ? Math.round(r.ac.p) : Math.round(r.venta);
-function empujarTasasMotor(todas){
+function empujarTasasMotor(todas, forzar){
   try{
     const T = tasasReales(); if(!T) return;
-    const k = "eyg_ml_tasas_push", ult = +localStorage.getItem(k) || 0;
-    if(Date.now() - ult < 3*3600e3) return;
-    localStorage.setItem(k, String(Date.now()));
-    fn("motor_tasas", { tasas: { imp:T.imp, aparte:T.aparte, pubResto:T.resto, label:T.label, pubItem:T.pubItem, comItem:T.comItem,
-      revisar: todas.filter(r=>r.c && r.c.revisar).map(r=>r.x.item_id) } }).catch(()=>localStorage.removeItem(k));
+    // se manda cuando cambian (como mucho cada 5 min) y, si no cambian, cada 3 h para que no queden viejas
+    const tasas = { imp:T.imp, aparte:T.aparte, pubResto:T.resto, label:T.label, pubItem:T.pubItem, comItem:T.comItem,
+      revisar: todas.filter(r=>r.c && r.c.revisar).map(r=>r.x.item_id) };
+    const sig = firmaTasas(tasas), k = "eyg_ml_tasas_push", prev = JSON.parse(localStorage.getItem(k) || "{}");
+    const hace = Date.now() - (+prev.t || 0);
+    if(!forzar && (prev.sig === sig ? hace < 3*3600e3 : hace < 5*60e3)) return;
+    localStorage.setItem(k, JSON.stringify({ t: Date.now(), sig }));
+    return fn("motor_tasas", { tasas }).catch(()=>localStorage.removeItem(k));
   }catch(e){}
 }
+const firmaTasas = t => { const r = v => Math.round((+v||0)*1e4)/1e4, o = obj => Object.keys(obj||{}).sort().map(k=>k+":"+(typeof obj[k]==="object" ? r(obj[k].pct) : r(obj[k]))).join(",");
+  return [r(t.imp), r(t.aparte), r(t.pubResto), o(t.pubItem), o(t.comItem), (t.revisar||[]).slice().sort().join(",")].join("|"); };
 async function pintarSimMotor(cu, todas){
   const box = cu.querySelector("#simMotor"); if(!box) return;
   const sb = EYG.supa();
@@ -274,6 +279,9 @@ async function pintarSimMotor(cu, todas){
     </tbody></table></div></div>`;
   const P = Object.fromEntries(todas.map(r=>[r.x.item_id, r]));
   const mismaFoto = S.length && S[0].datos && S[0].datos.foto === D.comp.ts;
+  let mismasTasas = true;
+  try{ const T = tasasReales(); if(T && S[0].datos && S[0].datos.tasas){ const { data: tz } = await sb.from("ml_motor_tasas").select("datos").eq("ts", S[0].datos.tasas).limit(1);
+    if(tz && tz[0]) mismasTasas = firmaTasas(tz[0].datos) === firmaTasas({ imp:T.imp, aparte:T.aparte, pubResto:T.resto, pubItem:T.pubItem, comItem:T.comItem, revisar: todas.filter(r=>r.c && r.c.revisar).map(r=>r.x.item_id) }); } }catch(e){}
   const dif = [];
   if(mismaFoto) for(const s of S){ const r = P[s.item_id]; if(!r) continue; const f = precioFinal(r); if(r.ac.k!==s.accion || Math.abs(f - (+s.precio_nuevo)) > 1) dif.push({ s, r, f }); }
   const cnt = {}; S.forEach(s=>cnt[s.accion]=(cnt[s.accion]||0)+1);
@@ -281,7 +289,7 @@ async function pintarSimMotor(cu, todas){
   const fh = d => new Date(d).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
   const tasas = S[0].datos && S[0].datos.tasas ? `tasas medidas del ${fh(S[0].datos.tasas)}` : `<span class="neg">sin tasas recientes: usó los parámetros de la regla general</span>`;
   box.innerHTML = `<b>Simulación automática (no toca Mercado Libre):</b> última corrida ${fh(ts)} con la foto de las ${fh(S[0].datos.foto)} · ${tasas} · ${S.length} publicaciones: ${Object.entries(cnt).map(([k,n])=>`${k} ${n}`).join(", ")}.
-    ${mismaFoto ? (dif.length ? `<br><span class="neg"><b>${dif.length} diferencia${dif.length===1?"":"s"} con esta pantalla:</b> ${dif.slice(0,6).map(d=>`${esc(d.s.titulo.slice(0,40))} (simulación ${d.s.accion} ${money(d.s.precio_nuevo)} · pantalla ${d.r.ac.k} ${money(d.f)})`).join(" · ")}</span>` : `<br><b>✔ La simulación da lo mismo que esta pantalla</b> en las ${S.length} publicaciones.`) : `<br><small>La simulación usó otra foto de la competencia que la que se ve acá; se compara cuando coinciden.</small>`}
+    ${mismaFoto && !mismasTasas ? `<br><small>La simulación usó las tasas medidas a las ${fh(S[0].datos.tasas)} y las del período que se ve acá son otras: tocá «Simular ahora» para compararlas.</small>` : mismaFoto ? (dif.length ? `<br><span class="neg"><b>${dif.length} diferencia${dif.length===1?"":"s"} con esta pantalla:</b> ${dif.slice(0,6).map(d=>`${esc(d.s.titulo.slice(0,40))} (simulación ${d.s.accion} ${money(d.s.precio_nuevo)} · pantalla ${d.r.ac.k} ${money(d.f)})`).join(" · ")}</span>` : `<br><b>✔ La simulación da lo mismo que esta pantalla</b> en las ${S.length} publicaciones.`) : `<br><small>La simulación usó otra foto de la competencia que la que se ve acá; se compara cuando coinciden.</small>`}
     <br><a id="simVer" style="cursor:pointer;text-decoration:underline">Ver los ${cambios.length} cambios de precio que haría</a>${btnSim}${promosHtml}
     <div id="simTabla" style="display:none;margin-top:10px"><div class="tw"><table class="t"><thead><tr><th>Publicación</th><th>Rol</th><th>Acción</th><th class="n">Hoy: lista / precio</th><th class="n">Margen hoy</th><th class="n">Nuevo: lista / precio (desc.)</th><th class="n">Margen nuevo</th></tr></thead><tbody>
     ${cambios.map(s=>`<tr><td>${esc(s.titulo)}<br><small style="color:var(--gris2)">${esc(s.motivo||"")}</small></td><td>${esc(ROLES[s.rol]||s.rol)}</td><td>${esc(s.accion)}</td><td class="n">${money(s.lista_hoy)} / <b>${money(s.precio_hoy)}</b></td><td class="n">${s.margen_hoy==null?"—":pctN(+s.margen_hoy)}</td><td class="n">${s.lista_nueva?money(s.lista_nueva):"—"} / <b>${money(s.precio_nuevo)}</b>${s.desc_nuevo!=null?` (${pctN(+s.desc_nuevo)})`:""}</td><td class="n">${s.margen_nuevo==null?"—":pctN(+s.margen_nuevo)}</td></tr>`).join("")}
@@ -289,7 +297,7 @@ async function pintarSimMotor(cu, todas){
   box.querySelector("#simVer").onclick = ()=>{ const t = box.querySelector("#simTabla"); t.style.display = t.style.display==="none" ? "" : "none"; };
   const vp = box.querySelector("#simVerP"); if(vp) vp.onclick = ()=>{ const t = box.querySelector("#simTablaP"); t.style.display = t.style.display==="none" ? "" : "none"; };
   bindSim();
-  function bindSim(){ const b = box.querySelector("#simAhora"); if(b) b.onclick = async ()=>{ b.disabled = true; b.textContent = "Simulando…"; try{ const r = await fn("motor_simular", {}); if(r && r.ok===false) throw new Error(r.error); pintarSimMotor(cu, todas); }catch(e){ b.disabled=false; b.textContent = "Simular ahora"; box.insertAdjacentHTML("beforeend", `<br><span class="neg">No se pudo simular: ${esc(String(e.message||e))}</span>`); } }; }
+  function bindSim(){ const b = box.querySelector("#simAhora"); if(b) b.onclick = async ()=>{ b.disabled = true; b.textContent = "Simulando…"; try{ await empujarTasasMotor(todas, true); const r = await fn("motor_simular", {}); if(r && r.ok===false) throw new Error(r.error); pintarSimMotor(cu, todas); }catch(e){ b.disabled=false; b.textContent = "Simular ahora"; box.insertAdjacentHTML("beforeend", `<br><span class="neg">No se pudo simular: ${esc(String(e.message||e))}</span>`); } }; }
 }
 function avisoSoloAct(nOcultas){
   if(!D.pubs || !D.pubs.length) return "";
