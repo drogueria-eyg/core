@@ -170,6 +170,17 @@
   .tbKpis{grid-template-columns:repeat(auto-fit,minmax(165px,1fr));margin-bottom:14px}
   .tbk{cursor:pointer}
   .clic .col{cursor:pointer}
+  .mmSpark{display:inline-block;margin-top:3px;overflow:visible} .mmSpark polyline{fill:none;stroke:var(--teal);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round} .mmSpark .ref{stroke:var(--gris2);stroke-width:1;stroke-dasharray:2 2}
+  .mmLinea{width:100%;height:auto;display:block;overflow:visible} .mmLinea .g{stroke:var(--line);stroke-width:1} .mmLinea .ej{font-size:10.5px;fill:var(--gris)}
+  .mmLinea .l{fill:none;stroke:var(--teal);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+  .mmLinea .r{stroke-width:1.2;stroke-dasharray:5 4;vector-effect:non-scaling-stroke} .mmLinea .r.obj{stroke:var(--ok)} .mmLinea .r.min{stroke:var(--bad,#C0392B)}
+  .mmLinea .rl{font-size:11px;font-weight:700} .mmLinea .rl.obj{fill:var(--ok)} .mmLinea .rl.min{fill:var(--bad,#C0392B)}
+  .mmLinea .hit{fill:transparent;cursor:default} .mmLinea .hit:hover{fill:var(--teal);fill-opacity:.25} .mmLinea .fin{fill:var(--teal);stroke:var(--surface);stroke-width:2}
+  .mmChart{max-width:700px} .mmGraf{max-width:760px}
+  .mmBox{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px;background:var(--surface)} .mmCab{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px} .mmCab small{color:var(--gris)}
+  .mmRes{display:grid;grid-template-columns:200px 1fr;gap:18px;align-items:center} .mmNum .vl{font-size:30px;font-weight:800;color:var(--teal-deep);font-variant-numeric:tabular-nums} .mmNum .sub{font-size:12px;color:var(--gris);line-height:1.4}
+  @media (max-width:700px){ .mmRes{grid-template-columns:1fr} }
+  .clicCard{cursor:pointer;transition:border-color .12s} .clicCard:hover{border-color:var(--teal)}
   #tbRep{cursor:pointer;transition:border-color .12s} #tbRep:hover{border-color:var(--teal)}
   .cuadreFila{display:flex;justify-content:flex-end;margin:10px 0 -6px}
   .cuadreChip{font:inherit;font-size:12px;font-weight:700;padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--surface);cursor:pointer;color:var(--gris)}
@@ -679,7 +690,109 @@ async function cargarPublicaciones(){
   catch(e){ D.pubs = []; D.pubsErr = String(e.message||e); }
   try{ await leerProductos(); }catch(e){ D.pubsErr = (D.pubsErr? D.pubsErr+" · ":"")+"Odoo: "+String(e.message||e); }
   try{ await leerHistorial(); }catch(e){ D.pubsErr = (D.pubsErr? D.pubsErr+" · ":"")+"Historial de costos: "+String(e.message||e); }
+  try{ await leerMargenMotor(); }catch(e){ D.mm = { dia:{}, corr:[], error:String(e.message||e) }; }
   pintar();
+}
+/* ===== MARGEN DEL MOTOR (12/12/2026, Diego: «no veo el margen del producto, no el del historial de ventas sino el que
+   estuvimos calculando; si lo mostrás vemos cómo va evolucionando de acuerdo a lo que fijamos»).
+   Es el margen que calcula el motor de precios en cada corrida con el precio de HOY y el costo de reposición, sin
+   publicidad. Vistas ml_motor_margen_dia (última corrida de cada día por publicación) y ml_motor_margen_corrida
+   (promedio de cada corrida); el detalle de una publicación lee sus corridas de ml_motor_sim. Se guarda 60 días. ===== */
+async function leerMargenMotor(){
+  const sb = EYG.supa(), dia = {}, desde = new Date(Date.now()-60*86400e3).toISOString();
+  for(let i=0;i<20;i++){
+    const r = await sb.from("ml_motor_margen_dia").select("item_id,dia,ts,titulo,rol,costo,precio_hoy,margen_hoy,minimo,objetivo,accion,precio_nuevo,margen_nuevo").gte("dia", desde.slice(0,10)).order("dia").order("item_id").range(i*1000, i*1000+999);
+    if(r.error) throw new Error(r.error.message);
+    for(const x of (r.data||[])) (dia[x.item_id] ??= []).push(x);
+    if((r.data||[]).length < 1000) break;
+  }
+  const corr = [];
+  for(let i=0;i<5;i++){
+    const r = await sb.from("ml_motor_margen_corrida").select("*").gte("ts", desde).order("ts").range(i*1000, i*1000+999);
+    if(r.error) throw new Error(r.error.message);
+    corr.push(...(r.data||[])); if((r.data||[]).length < 1000) break;
+  }
+  D.mm = { dia, corr, run:{} };
+}
+const mmDe = id => { const L = ((D.mm||{}).dia||{})[id]; return L && L.length ? L : null; };
+const mmHoy = id => { const L = mmDe(id); return L ? L[L.length-1] : null; };
+function mmHace(id, dias){ const L = mmDe(id); if(!L || L.length<2) return null; const lim = new Date(Date.now()-dias*86400e3-3*3600e3).toISOString().slice(0,10); let r = null; for(const x of L.slice(0,-1)) if(x.dia<=lim) r = x; return r || L[0]; }
+const ptsTxt = d => (Math.round(Math.abs(d)*10)/10).toLocaleString("es-AR",{maximumFractionDigits:1}) + (Math.abs(d)>=0.95&&Math.abs(d)<1.05?" punto":" puntos");
+const mmCls = (m, mn, ob) => m==null ? "neu" : (mn!=null && m < mn) ? "bad" : (ob!=null && m < ob) ? "warn" : "ok";
+const ddmm = d => String(d||"").slice(0,10).split("-").reverse().slice(0,2).join("/");
+function sparkMM(L){
+  const v = (L||[]).filter(x=>x.margen_hoy!=null); if(v.length < 2) return "";
+  const ys = v.map(x=>+x.margen_hoy), ob = +v[v.length-1].objetivo, lo = Math.min(...ys, ob)-1, hi = Math.max(...ys, ob)+1, W=64, H=18;
+  const X = i => (i/(v.length-1))*W, Y = y => H - (y-lo)/(hi-lo)*H;
+  return `<svg class="mmSpark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><line x1="0" x2="${W}" y1="${Y(ob).toFixed(1)}" y2="${Y(ob).toFixed(1)}" class="ref"/><polyline points="${ys.map((y,i)=>X(i).toFixed(1)+","+Y(y).toFixed(1)).join(" ")}"/></svg>`;
+}
+function celdaMM(id){
+  const h = mmHoy(id);
+  if(!h || h.margen_hoy==null) return `<span style="color:var(--gris2)" title="El motor de precios no calcula esta publicación (pausada, sin costo o fuera del motor)">—</span>`;
+  const m = +h.margen_hoy, mn = h.minimo!=null?+h.minimo:null, ob = h.objetivo!=null?+h.objetivo:null, a = mmHace(id, 7), d = a ? r2(m - (+a.margen_hoy)) : null;
+  const tip = `Margen del motor con el precio de hoy (${money(h.precio_hoy)}) y el costo de reposición (${money(h.costo)}), sin publicidad: ${pctN(m)}. Objetivo ${ob!=null?pctN(ob):"—"} · mínimo ${mn!=null?pctN(mn):"—"}.${a?` El ${ddmm(a.dia)} era ${pctN(+a.margen_hoy)}.`:""} Tocá la fila para ver cómo vino.`;
+  return `<span class="pill ${mmCls(m,mn,ob)}" title="${esc(tip)}">${pctN(m)}</span><br><small style="color:var(--gris2)" title="${esc(tip)}">obj ${ob!=null?pctN(ob):"—"}${d!=null&&Math.abs(d)>=0.05?` · <span class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${ptsTxt(d)}</span>`:""}</small><br>${sparkMM(mmDe(id))}`;
+}
+/* Gráfico de línea: puntos [{t (ms), v, tip}], líneas de referencia [{v, lb, cls}] */
+function lineaMM(P, refs, alto){
+  // objetivo y mínimo iguales: una sola línea (si no, las etiquetas se pisan)
+  refs = refs.filter(r=>r.v!=null).reduce((a,r)=>{ const o=a.find(x=>Math.abs(x.v-r.v)<0.05); if(o) o.lb += " y " + r.lb; else a.push(Object.assign({},r)); return a; }, []);
+  if(P.length < 2) return `<p class="tbcS">Todavía hay una sola corrida guardada: la línea aparece con la próxima.</p>`;
+  const W = 640, H = alto||170, pl = 38, pr = 74, pt = 10, pb = 22;
+  const ys = P.map(p=>p.v).concat(refs.map(r=>r.v).filter(v=>v!=null));
+  let lo = Math.floor(Math.min(...ys)-1), hi = Math.ceil(Math.max(...ys)+1); if(hi-lo < 4){ hi += 2; lo -= 2; }
+  const t0 = P[0].t, t1 = P[P.length-1].t, X = t => pl + (t1>t0 ? (t-t0)/(t1-t0) : 0.5)*(W-pl-pr), Y = v => pt + (hi-v)/(hi-lo)*(H-pt-pb);
+  const paso = Math.max(1, Math.ceil((hi-lo)/4)), grid = []; for(let v=Math.ceil(lo/paso)*paso; v<=hi; v+=paso) grid.push(v);
+  const fx = t => { const z = new Date(t-3*3600e3).toISOString(); return z.slice(5,10).split("-").reverse().join("/") + (t1-t0 < 3*86400e3 ? " " + z.slice(11,16) : ""); };
+  const ejes = [P[0].t, P[Math.floor(P.length/2)].t, P[P.length-1].t];
+  return `<svg class="mmLinea" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución del margen">
+    ${grid.map(v=>`<line x1="${pl}" x2="${W-pr}" y1="${Y(v)}" y2="${Y(v)}" class="g"/><text x="${pl-6}" y="${Y(v)+4}" text-anchor="end" class="ej">${v}%</text>`).join("")}
+    ${ejes.map((t,i)=>`<text x="${X(t)}" y="${H-5}" text-anchor="${i===0?"start":i===2?"end":"middle"}" class="ej">${fx(t)}</text>`).join("")}
+    ${refs.filter(r=>r.v!=null).map(r=>`<line x1="${pl}" x2="${W-pr}" y1="${Y(r.v)}" y2="${Y(r.v)}" class="r ${r.cls}"/><text x="${W-pr+6}" y="${Y(r.v)+4}" class="rl ${r.cls}">${r.lb} ${pctN(r.v)}</text>`).join("")}
+    <polyline points="${P.map(p=>X(p.t).toFixed(1)+","+Y(p.v).toFixed(1)).join(" ")}" class="l"/>
+    ${P.map(p=>`<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="7" class="hit" data-tip="${esc(p.tip)}"/>`).join("")}
+    <circle cx="${X(t1).toFixed(1)}" cy="${Y(P[P.length-1].v).toFixed(1)}" r="4" class="fin"/>
+  </svg>`;
+}
+function bloqueMM(x){
+  const h = mmHoy(x.id);
+  if(!h || h.margen_hoy==null) return "";
+  const m = +h.margen_hoy, mn = h.minimo!=null?+h.minimo:null, ob = h.objetivo!=null?+h.objetivo:null;
+  const acc = { subir:"subir", bajar:"bajar", mantener:"mantener el precio" }[h.accion] || h.accion;
+  return `<div class="mmBox"><div class="mmCab"><b>Margen del motor con el precio de hoy</b> <span class="pill ${mmCls(m,mn,ob)}">${pctN(m)}</span> <small>objetivo ${ob!=null?pctN(ob):"—"} · mínimo ${mn!=null?pctN(mn):"—"} · rol ${esc(ROLES[h.rol]||h.rol||"—")}</small></div>
+    <div class="tbcS">Precio de hoy ${money(h.precio_hoy)} · costo de reposición ${money(h.costo)} · sin publicidad. El motor propone ${esc(acc)}${h.precio_nuevo&&Math.abs(h.precio_nuevo-h.precio_hoy)>0.5?` a ${money(h.precio_nuevo)} (margen ${pctN(+h.margen_nuevo)})`:""}.</div>
+    <div class="mmChart" data-mm="${esc(x.id)}"><p class="tbcS">Leyendo cómo vino…</p></div></div>`;
+}
+async function chartMM(el){
+  const id = el.dataset.mm, h = mmHoy(id); if(!h) return;
+  try{
+    if(!D.mm.run[id]){ const r = await EYG.supa().from("ml_motor_sim").select("ts,margen_hoy,precio_hoy,costo").eq("item_id", id).gte("ts", new Date(Date.now()-60*86400e3).toISOString()).order("ts").range(0,1999); if(r.error) throw new Error(r.error.message); D.mm.run[id] = (r.data||[]).filter(x=>x.margen_hoy!=null); }
+    const R = D.mm.run[id];
+    const P = R.map(x=>({ t:Date.parse(x.ts), v:+x.margen_hoy, tip:`<b>${new Date(x.ts).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</b><br>margen ${pctN(+x.margen_hoy)}<br>precio ${money(x.precio_hoy)} · costo ${money(x.costo)}` }));
+    const cambios = R.filter((x,i)=>i>0 && Math.abs(x.precio_hoy-R[i-1].precio_hoy)>0.5).length;
+    el.innerHTML = lineaMM(P, [{v:h.objetivo!=null?+h.objetivo:null, lb:"objetivo", cls:"obj"}, {v:h.minimo!=null?+h.minimo:null, lb:"mínimo", cls:"min"}]) + `<p class="tbcS">${R.length} corridas desde el ${ddmm(new Date(Date.parse(R[0].ts)-3*3600e3).toISOString())}${cambios?` · el precio cambió ${cambios} ${cambios===1?"vez":"veces"}`:""}. Pasá el mouse por la línea para ver cada corrida.</p>`;
+    tipTablero(el);
+  }catch(e){ el.innerHTML = `<p class="tbcS neg">No se pudo leer la historia: ${esc(String(e.message||e))}</p>`; }
+}
+function resumenMM(){
+  const C = (D.mm||{}).corr||[];
+  if(D.mm && D.mm.error) return `<p class="tbcS neg">No se pudo leer el margen del motor: ${esc(D.mm.error)}</p>`;
+  if(!C.length) return `<p class="tbcS">El motor todavía no corrió.</p>`;
+  const u = C[C.length-1], ant = (()=>{ const lim = Date.parse(u.ts)-7*86400e3; let r=null; for(const c of C) if(Date.parse(c.ts)<=lim) r=c; return r||C[0]; })();
+  const d = r2(+u.margen_prom - (+ant.margen_prom));
+  const P = C.map(c=>({ t:Date.parse(c.ts), v:+c.margen_prom, tip:`<b>${new Date(c.ts).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</b><br>promedio ${pctN(+c.margen_prom)} en ${c.publicaciones} publicaciones<br>${c.bajo_minimo} bajo el mínimo · ${c.bajo_objetivo} bajo el objetivo` }));
+  return `<div class="mmRes">
+    <div class="mmNum"><div class="vl">${pctN(+u.margen_prom)}</div><div class="sub">promedio de ${u.publicaciones} publicaciones<br>objetivo promedio ${pctN(+u.objetivo_prom)}</div>
+      <div class="sub" style="margin-top:8px">${Math.abs(d)>=0.05?`<b class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${ptsTxt(d)}</b> desde el ${ddmm(new Date(Date.parse(ant.ts)-3*3600e3).toISOString())}`:"igual que antes"}</div>
+      <div class="sub" style="margin-top:8px">${+u.bajo_minimo?`<span class="pill bad">${u.bajo_minimo} bajo el mínimo</span> `:""}${+u.bajo_objetivo?`<span class="pill warn">${u.bajo_objetivo} bajo el objetivo</span>`:""}${!+u.bajo_minimo&&!+u.bajo_objetivo?`<span class="pill ok">todas en el objetivo o arriba</span>`:""}</div></div>
+    <div class="mmGraf">${lineaMM(P, [{v:+u.objetivo_prom, lb:"objetivo", cls:"obj"}], 150)}</div></div>
+    <p class="tbcS">Lo calcula el motor en cada corrida con el precio de hoy y el costo de reposición, <b>sin publicidad</b> (desde el 12/12 la publicidad no entra en el motor: antes de ese día el margen da algo menos). Se guarda desde el 11/12/2026 y se conservan 60 días. Tocá para ver cada publicación.</p>`;
+}
+function popMM(){
+  const L = (D.pubs||[]).map(p=>({ p, h:mmHoy(p.id), a:mmHace(p.id,7) })).filter(x=>x.h && x.h.margen_hoy!=null)
+    .sort((a,b)=>((+a.h.margen_hoy)-(+a.h.objetivo||0)) - ((+b.h.margen_hoy)-(+b.h.objetivo||0)));
+  ventana("Margen del motor por publicación", `<p class="tbcS">Con el precio de hoy y el costo de reposición, sin publicidad. Ordenadas de la más lejos del objetivo a la más holgada.</p><div class="tw"><table class="t"><thead><tr><th>Publicación</th><th>Rol</th><th class="n">Precio hoy</th><th class="n">Margen</th><th class="n">Objetivo</th><th class="n">Mínimo</th><th class="n">Hace 7 días</th><th>Cómo viene</th></tr></thead><tbody>${L.map(({p,h,a})=>{ const m=+h.margen_hoy; return `<tr><td>${esc(p.titulo)}</td><td>${esc(ROLES[h.rol]||h.rol||"")}</td><td class="n">${money(h.precio_hoy)}</td><td class="n"><span class="pill ${mmCls(m,+h.minimo,+h.objetivo)}">${pctN(m)}</span></td><td class="n">${h.objetivo!=null?pctN(+h.objetivo):"—"}</td><td class="n">${h.minimo!=null?pctN(+h.minimo):"—"}</td><td class="n">${a?pctN(+a.margen_hoy)+` <small>(${ddmm(a.dia)})</small>`:"—"}</td><td>${sparkMM(mmDe(p.id))}</td></tr>`; }).join("")}</tbody></table></div>`
+  + irBoton("Ver en Publicaciones", ()=>{ ST.tab="pubs"; ST.ordP={k:"mMotor",d:1}; pintar(); }), 980);
 }
 
 /* ---------------- cálculos ---------------- */
@@ -1000,6 +1113,8 @@ function pintarResumen(cu, R){
       </div>
     </div>
     ${filaCuadre()}
+    <h2 class="sec">Margen del motor con el precio de hoy <span class="ayuda">cómo viene contra el objetivo que fijamos</span></h2>
+    <div class="card pad clicCard" id="mmResCard">${resumenMM()}</div>
     <h2 class="sec">Ventas por día <span class="ayuda">${esc(R.label)} · pasá el mouse por cada barra</span></h2>
     <div class="card pad" id="grRes">${grafico(g.series||[])}</div>
     <h2 class="sec">Qué publicaciones dejan más <span class="ayuda">tocá una para verla en Publicaciones</span></h2>
@@ -1016,6 +1131,7 @@ function pintarResumen(cu, R){
   });
   cu.querySelectorAll("[data-pub]").forEach(el=>el.onclick=()=>{ ST.tab="pubs"; ST.abiertaP=el.dataset.pub; pintar(); });
   const vc = document.getElementById("verCuadre"); if(vc) vc.onclick = ()=>ventana("Control de cuadre", cuadreHtml, 1080);
+  const mmc = document.getElementById("mmResCard"); if(mmc) mmc.onclick = e=>{ if(D.mm && !D.mm.error && (D.mm.corr||[]).length){ const t=document.getElementById("tbTip"); if(t) t.style.display="none"; popMM(); } };
   tipTablero(cu);
 }
 /* Anillo de margen: cómo se reparte cada peso vendido (ganancia, costo, cargos de ML, publicidad e
@@ -1226,7 +1342,7 @@ function pintarPubs(cu, R){
   if(q) L = L.filter(x=>(x.titulo+" "+x.id+" "+(x.pub&&x.pub.sku||"")+" "+(x.c.pr?x.c.pr.display_name:"")).toLowerCase().includes(q));
   const F = { vendieron:x=>x.ventas>0||x.pendientes>0, activas:x=>x.pub&&x.pub.estado==="active", pausadas:x=>x.pub&&x.pub.estado!=="active", sincosto:x=>!(x.c.unit>0), revisar:x=>x.c.revisar, pierden:x=>x.ganancia<0, todas:()=>true };
   L = L.filter(F[ST.fP]||F.todas);
-  const o=ST.ordP; const val=(x,k)=> k==="precioHoy"? (x.pub?precioHoy(x.pub):null) : k==="stock"?(x.pub?x.pub.stock:null) : k==="visitas"?(x.pub?x.pub.visitas_30d:null) : k==="costoU"? x.c.unit : x[k];
+  const o=ST.ordP; const val=(x,k)=> k==="mMotor"? (mmHoy(x.id)&&mmHoy(x.id).margen_hoy!=null? +mmHoy(x.id).margen_hoy : null) : k==="precioHoy"? (x.pub?precioHoy(x.pub):null) : k==="stock"?(x.pub?x.pub.stock:null) : k==="visitas"?(x.pub?x.pub.visitas_30d:null) : k==="costoU"? x.c.unit : x[k];
   L.sort((a,b)=>{ const x=val(a,o.k), y=val(b,o.k); return (x==null)-(y==null) || (typeof x==="string"? x.localeCompare(y): (x-y))*o.d; });
   const cnt = k=>todas.filter(F[k]).length;
   const T = L.reduce((t,x)=>{ t.u+=x.unidades; t.p+=x.precio; t.c+=x.costo; t.g+=x.ganancia; t.r+=x.recibe; t.pl+=x.precioLiq; return t; },{u:0,p:0,c:0,g:0,r:0,pl:0});
@@ -1242,9 +1358,9 @@ function pintarPubs(cu, R){
     ${SA&&ocul.length?`<p class="ocultas">${ocul.length} pausada${ocul.length===1?"":"s"} o inactiva${ocul.length===1?"":"s"} oculta${ocul.length===1?"":"s"}${oculVend.length?` (${oculVend.length} vendi${oculVend.length===1?"ó":"eron"} ${money(oculVend.reduce((t,x)=>t+x.precio,0))} en el período: siguen contando en Resumen y Ventas)`:""} · <a class="verOcultas">mostrarlas</a></p>`:""}
     ${lineaFiltro(L.length, todas.length, {vendieron:"Vendieron en el período",activas:"Activas",pausadas:"Pausadas / cerradas",sincosto:"Sin costo",revisar:"¿Factor?",pierden:"Pierden plata"}[ST.fP]||"", ST.qP.trim())}
     <div class="card"><div class="tw"><table class="t">
-      <thead><tr><th></th>${th("titulo","Publicación","Título en ML, estado y producto de Odoo vinculado")}${th("precioHoy","Precio hoy","Lo que paga HOY el comprador, con la promoción o campaña en la que esté (debajo, el precio de lista tachado)",1)}${th("stock","Stock ML","Unidades disponibles en la publicación",1)}${th("visitas","Visitas 30 d","Visitas de los últimos 30 días",1)}${th("unidades","Unid.","Unidades vendidas en el período (ventas liquidadas, igual que el Resumen)",1)}${th("precio","Vendido","Lo que pagaron los compradores en las ventas liquidadas del período. En una venta con varias publicaciones, cada una lleva el precio exacto de su orden de ML",1)}${th("costoU","Costo u.","COSTO DE VENTA: lo que costó la última compra que entró (compras de Odoo, × factor), el mismo que usan las ventas. Debajo, si es distinto, el de REPOSICIÓN (motor de precios de Odoo hoy), que es el que usan Competencia y Motor",1)}${th("ganancia","Ganancia real","Lo recibido de ML menos el costo, las percepciones, la publicidad de la publicación y los cargos del período (sólo ventas liquidadas). Es la misma cuenta de Ventas, del Resumen y del Motor",1)}${th("margen","Margen real","Ganancia real sobre lo vendido (ventas liquidadas)",1)}</tr></thead>
-      <tbody>${L.length? L.map(x=>filaPub(x)).join("") : `<tr><td colspan="10" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
-      ${L.length?`<tfoot><tr><td></td><td>${L.length} publicaciones</td><td></td><td></td><td></td><td class="n">${T.u}</td><td class="n">${money(T.p)}</td><td></td><td class="n ${T.g<0?"neg":""}">${money(T.g)}</td><td class="n">${badgeMargen(T.pl?r2(T.g):null,T.pl)}</td></tr>${oculVend.length&&(ST.fP==="vendieron"||ST.fP==="todas")&&!ST.qP.trim()?(()=>{ const O=oculVend.reduce((t,x)=>{ t.u+=x.unidades; t.p+=x.precio; t.g+=x.ganancia; return t; },{u:0,p:0,g:0}), tu=T.u+O.u, tp=r2(T.p+O.p), tg=r2(T.g+O.g); return `<tr style="font-weight:400"><td></td><td>+ ${oculVend.length} pausada${oculVend.length===1?"":"s"} oculta${oculVend.length===1?"":"s"} que vendi${oculVend.length===1?"ó":"eron"}</td><td></td><td></td><td></td><td class="n">${O.u}</td><td class="n">${money(r2(O.p))}</td><td></td><td class="n">${money(r2(O.g))}</td><td></td></tr><tr><td></td><td>Total del período (= Resumen)</td><td></td><td></td><td></td><td class="n">${tu}</td><td class="n">${money(tp)}</td><td></td><td class="n ${tg<0?"neg":""}">${money(tg)}</td><td class="n">${badgeMargen(tp?tg:null,tp)}</td></tr>`; })():""}</tfoot>`:""}
+      <thead><tr><th></th>${th("titulo","Publicación","Título en ML, estado y producto de Odoo vinculado")}${th("precioHoy","Precio hoy","Lo que paga HOY el comprador, con la promoción o campaña en la que esté (debajo, el precio de lista tachado)",1)}${th("mMotor","Margen motor","Margen que calcula el motor de precios con el precio de HOY y el costo de reposición, sin publicidad. Debajo, el objetivo que fijamos, cuánto cambió en 7 días y la línea de cómo viene",1)}${th("stock","Stock ML","Unidades disponibles en la publicación",1)}${th("visitas","Visitas 30 d","Visitas de los últimos 30 días",1)}${th("unidades","Unid.","Unidades vendidas en el período (ventas liquidadas, igual que el Resumen)",1)}${th("precio","Vendido","Lo que pagaron los compradores en las ventas liquidadas del período. En una venta con varias publicaciones, cada una lleva el precio exacto de su orden de ML",1)}${th("costoU","Costo u.","COSTO DE VENTA: lo que costó la última compra que entró (compras de Odoo, × factor), el mismo que usan las ventas. Debajo, si es distinto, el de REPOSICIÓN (motor de precios de Odoo hoy), que es el que usan Competencia y Motor",1)}${th("ganancia","Ganancia real","Lo recibido de ML menos el costo, las percepciones, la publicidad de la publicación y los cargos del período (sólo ventas liquidadas). Es la misma cuenta de Ventas, del Resumen y del Motor",1)}${th("margen","Margen real","Ganancia real sobre lo vendido (ventas liquidadas)",1)}</tr></thead>
+      <tbody>${L.length? L.map(x=>filaPub(x)).join("") : `<tr><td colspan="11" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody>
+      ${L.length?`<tfoot><tr><td></td><td>${L.length} publicaciones</td><td></td><td></td><td></td><td></td><td class="n">${T.u}</td><td class="n">${money(T.p)}</td><td></td><td class="n ${T.g<0?"neg":""}">${money(T.g)}</td><td class="n">${badgeMargen(T.pl?r2(T.g):null,T.pl)}</td></tr>${oculVend.length&&(ST.fP==="vendieron"||ST.fP==="todas")&&!ST.qP.trim()?(()=>{ const O=oculVend.reduce((t,x)=>{ t.u+=x.unidades; t.p+=x.precio; t.g+=x.ganancia; return t; },{u:0,p:0,g:0}), tu=T.u+O.u, tp=r2(T.p+O.p), tg=r2(T.g+O.g); return `<tr style="font-weight:400"><td></td><td>+ ${oculVend.length} pausada${oculVend.length===1?"":"s"} oculta${oculVend.length===1?"":"s"} que vendi${oculVend.length===1?"ó":"eron"}</td><td></td><td></td><td></td><td></td><td class="n">${O.u}</td><td class="n">${money(r2(O.p))}</td><td></td><td class="n">${money(r2(O.g))}</td><td></td></tr><tr><td></td><td>Total del período (= Resumen)</td><td></td><td></td><td></td><td></td><td class="n">${tu}</td><td class="n">${money(tp)}</td><td></td><td class="n ${tg<0?"neg":""}">${money(tg)}</td><td class="n">${badgeMargen(tp?tg:null,tp)}</td></tr>`; })():""}</tfoot>`:""}
     </table></div></div><p style="font-size:12px;color:var(--gris);margin-top:10px">Ganancia real = Vendido − Cargos de ML − Impuestos − Publicidad − Costo, venta por venta (tocá una publicación para ver su cuenta). Con todas las que vendieron a la vista, el total es exactamente la ganancia del Resumen.</p>`;
   cu.querySelectorAll(".verOcultas").forEach(a=>a.onclick=()=>{ localStorage.setItem("eyg_ml_solo_activas","0"); pintar(); });
   cu.querySelectorAll(".verTodas").forEach(a=>a.onclick=()=>{ ST.fP="todas"; ST.qP=""; pintarPubs(cu,R); });
@@ -1253,8 +1369,9 @@ function pintarPubs(cu, R){
   cu.querySelectorAll("th.ord").forEach(t=>t.onclick=()=>{ const k=t.dataset.o; ST.ordP={k, d: ST.ordP.k===k ? -ST.ordP.d : -1}; pintarPubs(cu,R); });
   cu.querySelectorAll("tr.fila").forEach(tr=>tr.onclick=e=>{ if(e.target.closest("a,button")) return; ST.abiertaP = ST.abiertaP===tr.dataset.id ? null : tr.dataset.id; pintarPubs(cu,R); });
   cu.querySelectorAll("[data-vinc]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); abrirVincular(b.dataset.vinc); });
-  document.getElementById("csvP").onclick=()=>bajarCsv("publicaciones-ml",["ID","Publicación","Estado","SKU","GTIN","Producto Odoo","Vinculado","Factor","Costo motor u.","Precio hoy","Stock","Visitas 30d","Ventas liquidadas","Unidades","Vendido","Cargos ML","Impuestos","Publicidad","Costo","Ganancia real","Margen real %","Ventas sin liquidar","Monto sin liquidar"],
-    L.map(x=>[x.id,x.titulo,x.pub?x.pub.estado:"",x.pub?x.pub.sku:"",x.pub?x.pub.gtin:"",x.c.pr?x.c.pr.display_name:"",x.c.via,x.c.factor,x.c.unit,x.pub?precioHoy(x.pub):"",x.pub?x.pub.stock:"",x.pub?x.pub.visitas_30d:"",x.ventas,x.unidades,x.precio,x.cML,x.impV,x.pubV,x.costo,x.ganancia,x.margen==null?"":r2(x.margen*100),x.pendientes,x.montoPend]));
+  cu.querySelectorAll(".mmChart").forEach(el=>chartMM(el));
+  document.getElementById("csvP").onclick=()=>bajarCsv("publicaciones-ml",["ID","Publicación","Estado","SKU","GTIN","Producto Odoo","Vinculado","Factor","Costo motor u.","Precio hoy","Margen motor %","Objetivo %","Stock","Visitas 30d","Ventas liquidadas","Unidades","Vendido","Cargos ML","Impuestos","Publicidad","Costo","Ganancia real","Margen real %","Ventas sin liquidar","Monto sin liquidar"],
+    L.map(x=>[x.id,x.titulo,x.pub?x.pub.estado:"",x.pub?x.pub.sku:"",x.pub?x.pub.gtin:"",x.c.pr?x.c.pr.display_name:"",x.c.via,x.c.factor,x.c.unit,x.pub?precioHoy(x.pub):"",mmHoy(x.id)&&mmHoy(x.id).margen_hoy!=null?+mmHoy(x.id).margen_hoy:"",mmHoy(x.id)&&mmHoy(x.id).objetivo!=null?+mmHoy(x.id).objetivo:"",x.pub?x.pub.stock:"",x.pub?x.pub.visitas_30d:"",x.ventas,x.unidades,x.precio,x.cML,x.impV,x.pubV,x.costo,x.ganancia,x.margen==null?"":r2(x.margen*100),x.pendientes,x.montoPend]));
 }
 /* ================= COMPETENCIA (3/12/2026) =================
    Pedido de Diego: «EyG vende productos genéricos: compite contra otros vendedores del MISMO
@@ -1775,10 +1892,10 @@ function filaPub(x){
                       : `<small><button class="btn" style="padding:3px 9px;font-size:11.5px" data-vinc="${esc(x.id)}" title="Elegir el producto de Odoo que se vende en esta publicación, para tomar su costo">Vincular con Odoo</button></small>`;
   let h = `<tr class="fila" data-id="${esc(x.id)}"><td>${p&&p.foto?`<img class="foto" src="${esc(p.foto)}" alt="" loading="lazy">`:""}</td>
     <td class="tit">${p?`<a href="${esc(p.link)}" target="_blank" rel="noopener" title="Abrir la publicación en Mercado Libre">${esc(x.titulo)}</a>`:esc(x.titulo)}<div class="tags">${soloActivas()&&p&&p.estado==="active"?"":estadoPill(p)}${x.pendientes?`<span class="pill neu" title="Ventas del período que ML todavía no liquidó: no entran en la ganancia">${x.pendientes} sin liquidar</span>`:""}</div>${odoo}</td>
-    <td class="n">${p?money(precioHoy(p))+(precioLista(p)>precioHoy(p)+0.5?`<br><small style="color:var(--gris2)" title="Precio de lista${p.promo?" · promoción: "+esc(p.promo):""}"><s>${money(precioLista(p))}</s> −${pctN((1-precioHoy(p)/precioLista(p))*100)}</small>`:""):"—"}</td><td class="n">${p?p.stock:"—"}</td><td class="n">${p&&p.visitas_30d!=null?p.visitas_30d.toLocaleString("es-AR"):"—"}</td>
+    <td class="n">${p?money(precioHoy(p))+(precioLista(p)>precioHoy(p)+0.5?`<br><small style="color:var(--gris2)" title="Precio de lista${p.promo?" · promoción: "+esc(p.promo):""}"><s>${money(precioLista(p))}</s> −${pctN((1-precioHoy(p)/precioLista(p))*100)}</small>`:""):"—"}</td><td class="n">${celdaMM(x.id)}</td><td class="n">${p?p.stock:"—"}</td><td class="n">${p&&p.visitas_30d!=null?p.visitas_30d.toLocaleString("es-AR"):"—"}</td>
     <td class="n">${x.unidades||"—"}</td><td class="n">${x.precio?money(x.precio):"—"}</td><td class="n">${x.c.unit>0?money(x.c.unit)+notaCosto(x.c.unit, costoRepo(x.c), "reposición"):costoPill(x.c)}${x.c.revisar?`<br><span class="pill warn" title="El título dice que la publicación vende ${x.c.sug} unidades y el costo es de 1 unidad de Odoo (${money(x.c.base)}). Si es así, el costo real es ${money(x.c.base*x.c.sug)}. Tocá la fila → Cambiar vínculo para poner el factor.">¿factor ${x.c.sug}?</span>`:""}</td>
     <td class="n ${x.ganancia<0?"neg":""}">${x.ventas?money(x.ganancia):"—"}</td><td class="n">${x.margen==null?"—":badgeMargen(x.ganancia,x.precioLiq)}</td></tr>`;
-  if(ab) h += `<tr class="det"><td colspan="10">${detallePub(x)}</td></tr>`;
+  if(ab) h += `<tr class="det"><td colspan="11">${detallePub(x)}</td></tr>`;
   return h;
 }
 function detallePub(x){
@@ -1810,7 +1927,7 @@ function detallePub(x){
       <div class="tot">= Ganancia real</div><div class="m tot ${x.ganancia<0?"neg":""}">${money(x.ganancia)} ${badgeMargen(x.ganancia, x.precio)}</div>
       <div style="color:var(--gris)">Depositado por Mercado Pago</div><div class="m" style="color:var(--gris)">${money(x.recibe)}</div>
     </div>${x.pendientes?`<p style="font-size:12px;color:var(--gris)">${x.pendientes} venta(s) sin liquidar por ${money(x.montoPend)} todavía no entran: aparecen cuando ML paga.</p>`:""}${x.repEst?`<p style="font-size:12px" class="neg">${x.repEst} venta(s) con otras publicaciones en el mismo carrito se repartieron por precio promedio: ML no devolvió sus órdenes.</p>`:""}` : (x.pendientes?`<p style="font-size:12px;color:var(--gris);margin-top:12px">${x.pendientes} venta(s) sin liquidar por ${money(x.montoPend)}: aparecen cuando ML paga.</p>`:"");
-  return datos + costo + ventas;
+  return bloqueMM(x) + datos + costo + ventas;
 }
 
 /* ---------- Conexión PROPIA con Mercado Libre (para escribir) ---------- */
