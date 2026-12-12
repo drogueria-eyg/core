@@ -716,6 +716,7 @@ async function leerMargenMotor(){
 const mmDe = id => { const L = ((D.mm||{}).dia||{})[id]; return L && L.length ? L : null; };
 const mmHoy = id => { const L = mmDe(id); return L ? L[L.length-1] : null; };
 function mmHace(id, dias){ const L = mmDe(id); if(!L || L.length<2) return null; const lim = new Date(Date.now()-dias*86400e3-3*3600e3).toISOString().slice(0,10); let r = null; for(const x of L.slice(0,-1)) if(x.dia<=lim) r = x; return r || L[0]; }
+const ptsTxt = d => (Math.round(Math.abs(d)*10)/10).toLocaleString("es-AR",{maximumFractionDigits:1}) + (Math.abs(d)>=0.95&&Math.abs(d)<1.05?" punto":" puntos");
 const mmCls = (m, mn, ob) => m==null ? "neu" : (mn!=null && m < mn) ? "bad" : (ob!=null && m < ob) ? "warn" : "ok";
 const ddmm = d => String(d||"").slice(0,10).split("-").reverse().slice(0,2).join("/");
 function sparkMM(L){
@@ -729,7 +730,7 @@ function celdaMM(id){
   if(!h || h.margen_hoy==null) return `<span style="color:var(--gris2)" title="El motor de precios no calcula esta publicación (pausada, sin costo o fuera del motor)">—</span>`;
   const m = +h.margen_hoy, mn = h.minimo!=null?+h.minimo:null, ob = h.objetivo!=null?+h.objetivo:null, a = mmHace(id, 7), d = a ? r2(m - (+a.margen_hoy)) : null;
   const tip = `Margen del motor con el precio de hoy (${money(h.precio_hoy)}) y el costo de reposición (${money(h.costo)}), sin publicidad: ${pctN(m)}. Objetivo ${ob!=null?pctN(ob):"—"} · mínimo ${mn!=null?pctN(mn):"—"}.${a?` El ${ddmm(a.dia)} era ${pctN(+a.margen_hoy)}.`:""} Tocá la fila para ver cómo vino.`;
-  return `<span class="pill ${mmCls(m,mn,ob)}" title="${esc(tip)}">${pctN(m)}</span><br><small style="color:var(--gris2)" title="${esc(tip)}">obj ${ob!=null?pctN(ob):"—"}${d!=null&&Math.abs(d)>=0.05?` · <span class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${pctN(Math.abs(d))}</span>`:""}</small><br>${sparkMM(mmDe(id))}`;
+  return `<span class="pill ${mmCls(m,mn,ob)}" title="${esc(tip)}">${pctN(m)}</span><br><small style="color:var(--gris2)" title="${esc(tip)}">obj ${ob!=null?pctN(ob):"—"}${d!=null&&Math.abs(d)>=0.05?` · <span class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${ptsTxt(d)}</span>`:""}</small><br>${sparkMM(mmDe(id))}`;
 }
 /* Gráfico de línea: puntos [{t (ms), v, tip}], líneas de referencia [{v, lb, cls}] */
 function lineaMM(P, refs, alto){
@@ -739,7 +740,7 @@ function lineaMM(P, refs, alto){
   let lo = Math.floor(Math.min(...ys)-1), hi = Math.ceil(Math.max(...ys)+1); if(hi-lo < 4){ hi += 2; lo -= 2; }
   const t0 = P[0].t, t1 = P[P.length-1].t, X = t => pl + (t1>t0 ? (t-t0)/(t1-t0) : 0.5)*(W-pl-pr), Y = v => pt + (hi-v)/(hi-lo)*(H-pt-pb);
   const paso = Math.max(1, Math.ceil((hi-lo)/4)), grid = []; for(let v=Math.ceil(lo/paso)*paso; v<=hi; v+=paso) grid.push(v);
-  const fx = t => new Date(t-3*3600e3).toISOString().slice(5,10).split("-").reverse().join("/");
+  const fx = t => { const z = new Date(t-3*3600e3).toISOString(); return z.slice(5,10).split("-").reverse().join("/") + (t1-t0 < 3*86400e3 ? " " + z.slice(11,16) : ""); };
   const ejes = [P[0].t, P[Math.floor(P.length/2)].t, P[P.length-1].t];
   return `<svg class="mmLinea" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Evolución del margen">
     ${grid.map(v=>`<line x1="${pl}" x2="${W-pr}" y1="${Y(v)}" y2="${Y(v)}" class="g"/><text x="${pl-6}" y="${Y(v)+4}" text-anchor="end" class="ej">${v}%</text>`).join("")}
@@ -766,7 +767,7 @@ async function chartMM(el){
     const R = D.mm.run[id];
     const P = R.map(x=>({ t:Date.parse(x.ts), v:+x.margen_hoy, tip:`<b>${new Date(x.ts).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</b><br>margen ${pctN(+x.margen_hoy)}<br>precio ${money(x.precio_hoy)} · costo ${money(x.costo)}` }));
     const cambios = R.filter((x,i)=>i>0 && Math.abs(x.precio_hoy-R[i-1].precio_hoy)>0.5).length;
-    el.innerHTML = lineaMM(P, [{v:h.objetivo!=null?+h.objetivo:null, lb:"objetivo", cls:"obj"}, {v:h.minimo!=null?+h.minimo:null, lb:"mínimo", cls:"min"}]) + `<p class="tbcS">${R.length} corridas desde el ${ddmm(new Date(R[0].ts-3*3600e3).toISOString())}${cambios?` · el precio cambió ${cambios} ${cambios===1?"vez":"veces"}`:""}. Pasá el mouse por la línea para ver cada corrida.</p>`;
+    el.innerHTML = lineaMM(P, [{v:h.objetivo!=null?+h.objetivo:null, lb:"objetivo", cls:"obj"}, {v:h.minimo!=null?+h.minimo:null, lb:"mínimo", cls:"min"}]) + `<p class="tbcS">${R.length} corridas desde el ${ddmm(new Date(Date.parse(R[0].ts)-3*3600e3).toISOString())}${cambios?` · el precio cambió ${cambios} ${cambios===1?"vez":"veces"}`:""}. Pasá el mouse por la línea para ver cada corrida.</p>`;
     tipTablero(el);
   }catch(e){ el.innerHTML = `<p class="tbcS neg">No se pudo leer la historia: ${esc(String(e.message||e))}</p>`; }
 }
@@ -779,7 +780,7 @@ function resumenMM(){
   const P = C.map(c=>({ t:Date.parse(c.ts), v:+c.margen_prom, tip:`<b>${new Date(c.ts).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</b><br>promedio ${pctN(+c.margen_prom)} en ${c.publicaciones} publicaciones<br>${c.bajo_minimo} bajo el mínimo · ${c.bajo_objetivo} bajo el objetivo` }));
   return `<div class="mmRes">
     <div class="mmNum"><div class="vl">${pctN(+u.margen_prom)}</div><div class="sub">promedio de ${u.publicaciones} publicaciones<br>objetivo promedio ${pctN(+u.objetivo_prom)}</div>
-      <div class="sub" style="margin-top:8px">${Math.abs(d)>=0.05?`<b class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${pctN(Math.abs(d))}</b> desde el ${ddmm(new Date(Date.parse(ant.ts)-3*3600e3).toISOString())}`:"igual que antes"}</div>
+      <div class="sub" style="margin-top:8px">${Math.abs(d)>=0.05?`<b class="${d<0?"neg":""}">${d>0?"▲":"▼"} ${ptsTxt(d)}</b> desde el ${ddmm(new Date(Date.parse(ant.ts)-3*3600e3).toISOString())}`:"igual que antes"}</div>
       <div class="sub" style="margin-top:8px">${+u.bajo_minimo?`<span class="pill bad">${u.bajo_minimo} bajo el mínimo</span> `:""}${+u.bajo_objetivo?`<span class="pill warn">${u.bajo_objetivo} bajo el objetivo</span>`:""}${!+u.bajo_minimo&&!+u.bajo_objetivo?`<span class="pill ok">todas en el objetivo o arriba</span>`:""}</div></div>
     <div class="mmGraf">${lineaMM(P, [{v:+u.objetivo_prom, lb:"objetivo", cls:"obj"}], 150)}</div></div>
     <p class="tbcS">Lo calcula el motor en cada corrida con el precio de hoy y el costo de reposición, <b>sin publicidad</b> (desde el 12/12 la publicidad no entra en el motor: antes de ese día el margen da algo menos). Se guarda desde el 11/12/2026 y se conservan 60 días. Tocá para ver cada publicación.</p>`;
