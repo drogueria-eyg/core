@@ -856,3 +856,66 @@ revoke all on function public.medicyn_abastecimiento(), public.medicyn_lab_pvp(b
   public.medicyn_asignar_proveedor(text, bigint, text) from anon, public;
 grant execute on function public.medicyn_abastecimiento(), public.medicyn_lab_pvp(bigint[]),
   public.medicyn_asignar_proveedor(text, bigint, text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Registro de resoluciones: cada cobertura dudosa o vínculo que se
+-- resolvió a mano queda anotado con lo que había antes, lo que quedó, el
+-- criterio y quién lo aprobó. "consultar" = se aplicó pero Medicyn tiene
+-- que confirmarlo (por ejemplo, lo escrito contradice la leyenda).
+-- ---------------------------------------------------------------------
+create table if not exists public.medicyn_resolucion (
+  id           bigserial primary key,
+  tipo         text not null check (tipo in ('cobertura', 'vinculo')),
+  clave        text not null,              -- fila del Anexo o producto_texto
+  antes        jsonb not null,
+  despues      jsonb not null,
+  criterio     text not null,
+  consultar    boolean not null default false,
+  aprobado_por text not null,
+  resuelto_en  timestamptz not null default now()
+);
+alter table public.medicyn_resolucion enable row level security;
+revoke all on public.medicyn_resolucion from anon;
+drop policy if exists "medicyn: solo autorizados" on public.medicyn_resolucion;
+create policy "medicyn: solo autorizados" on public.medicyn_resolucion
+  for select using (public.medicyn_puede());
+
+-- Resolver la cobertura de un renglón: deja registro y lo marca OK.
+create or replace function public.medicyn_resolver_cobertura(p_fila int, p_cobertura int, p_criterio text,
+  p_consultar boolean default false, p_aprobado text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare a medicyn_padron; quien text := coalesce(p_aprobado, auth.jwt() ->> 'email', session_user);
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  if p_cobertura not in (40, 100) then raise exception 'cobertura inválida: %', p_cobertura; end if;
+  select * into a from medicyn_padron where fila = p_fila;
+  if not found then raise exception 'renglón inexistente: %', p_fila; end if;
+  update medicyn_padron set cobertura = p_cobertura, cobertura_estado = 'OK',
+    observacion = concat_ws(' · ', nullif(observacion, ''), 'Resuelto ' || to_char(now(), 'DD/MM/YYYY') || ': ' || p_criterio)
+   where fila = p_fila;
+  insert into medicyn_resolucion (tipo, clave, antes, despues, criterio, consultar, aprobado_por)
+  values ('cobertura', p_fila::text, jsonb_build_object('cobertura', a.cobertura, 'estado', a.cobertura_estado),
+          jsonb_build_object('cobertura', p_cobertura, 'estado', 'OK'), p_criterio, p_consultar, quien);
+  return jsonb_build_object('fila', p_fila, 'cobertura', p_cobertura);
+end $$;
+
+-- Vincular (o revincular) un producto del Anexo dejando registro de lo que había.
+create or replace function public.medicyn_resolver_vinculo(p_texto text, p_catalogo_id bigint, p_criterio text, p_aprobado text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare a medicyn_producto; quien text := coalesce(p_aprobado, auth.jwt() ->> 'email', session_user);
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  select * into a from medicyn_producto where producto_texto = p_texto;
+  if not found then raise exception 'producto del Anexo inexistente: %', p_texto; end if;
+  perform medicyn_vincular(p_texto, p_catalogo_id, p_criterio);
+  update medicyn_producto set revisado_por = quien where producto_texto = p_texto;
+  insert into medicyn_resolucion (tipo, clave, antes, despues, criterio, aprobado_por)
+  values ('vinculo', p_texto, jsonb_build_object('catalogo_id', a.catalogo_id, 'estado', a.estado, 'metodo', a.metodo),
+          jsonb_build_object('catalogo_id', p_catalogo_id, 'estado', 'vinculado', 'metodo', 'confirmado_a_mano'), p_criterio, quien);
+  return jsonb_build_object('producto', p_texto, 'catalogo_id', p_catalogo_id);
+end $$;
+
+revoke all on function public.medicyn_resolver_cobertura(int, int, text, boolean, text),
+  public.medicyn_resolver_vinculo(text, bigint, text, text) from anon, public;
+grant execute on function public.medicyn_resolver_cobertura(int, int, text, boolean, text),
+  public.medicyn_resolver_vinculo(text, bigint, text, text) to authenticated;
