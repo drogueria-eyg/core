@@ -1282,6 +1282,9 @@ function calcComp(x){
   const mHoy = hoy.m, mGanar = alG ? alG.m : null;
   const min = RG.min/100;
   const pMin = precioPara(x, costo, RG.min), pObj = precioPara(x, costo, RG.obj);
+  // base con lugar para el descuento propio: 2 % arriba del piso si el comprador paga la lista (igual que motor.ts)
+  const sinDesc = !(x.promos||[]).some(pp=>pp.estado==="started" && pp.tipo!=="SELLER_COUPON_CAMPAIGN" && +pp.precio>0);
+  const pBase = pMin!=null && sinDesc ? Math.ceil(pMin/0.98/10)*10 : pMin;
   // el tope de descuento se sigue midiendo contra el precio de la publicación (igual que motor.ts)
   const listaML = +x.precio || venta;
   const pTope = RG.tope!=null && listaML ? listaML*(1-RG.tope/100) : null;
@@ -1316,11 +1319,11 @@ function calcComp(x){
   const h = (D.comp.hist||{})[x.item_id]||[], h0 = h[0];
   const cambio = h0 && (h0.estado!==x.estado || (h0.precio_ganar && ganar && Math.abs(ganar/h0.precio_ganar-1)>=0.03)) ? h0 : null;
   const zm = zonaMuerta(venta, x, costo);
-  return { x, c, RG, costo, venta, lista, ganar, ganaPropia, hoy, alG, gHoy, mHoy, gGanar, mGanar, min, pMin, pObj, pTope, piso, descGanar, promo, rec, cls, orden, cambio, zm };
+  return { x, c, RG, costo, venta, lista, ganar, ganaPropia, hoy, alG, gHoy, mHoy, gGanar, mGanar, min, pMin, pBase, pObj, pTope, piso, descGanar, promo, rec, cls, orden, cambio, zm };
 }
 /* Qué haría el motor con cada publicación (fase 0: sólo lo dice). */
 function accionMotor(r){
-  const x=r.x, RG=r.RG, v=r.venta, pMin=r.pMin, pObj=r.pObj;
+  const x=r.x, RG=r.RG, v=r.venta, pMin=r.pMin, pObj=r.pObj, pBase=r.pBase, baseTxt = r.pBase!==r.pMin ? " (piso + 2 % para que entre el descuento propio)" : "";
   const envDia = (x.ganador_tiene||[]).includes("same_day_shipping") && (x.nos_faltan||[]).includes("same_day_shipping");
   const zmTxt = r.zm ? ` · ojo: a ${money(r.zm.mejor)} deja más (está pasando el corte de ${money(r.zm.corte)})` : "";
   if(x.estado==="error") return { k:"nada", cls:"neu", t:"ML no respondió en esta foto" };
@@ -1329,7 +1332,7 @@ function accionMotor(r){
   if(pMin==null) return { k:"nada", cls:"bad", t:"Ningún precio deja el margen mínimo" };
   const pisoReal = Math.max(pMin, r.pTope||0);
   if(x.estado==="winning"){
-    if(v < pMin-0.5) return { k:"subir", cls:"warn", p:pMin, t:`Gana pero deja ${pctTxt(r.gHoy,v)}: subir al piso ${money(pMin)}${zmTxt}` };
+    if(v < pBase-0.5) return { k:"subir", cls:"warn", p:pBase, t:`Gana pero deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
     // liquidación: el objetivo es vaciar el stock, no tantear subas
     if(RG.rol==="liquidar") return { k:"mantener", cls:"ok", t:`Liquidación: ganando con ${pctTxt(r.gHoy,v)} sobre el costo del lote; no subir${zmTxt}` };
     const s = subaTanteo(v, x, r.costo);
@@ -1338,18 +1341,18 @@ function accionMotor(r){
   }
   if(x.estado==="competing" || x.estado==="sharing_first_place"){
     if(r.ganaPropia){
-      if(v < pMin-0.5) return { k:"subir", cls:"bad", p:pMin, t:`Gana nuestra otra publicación (${x.ganador_item}); esta deja ${pctTxt(r.gHoy,v)}: subir al piso ${money(pMin)}${zmTxt}` };
+      if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Gana nuestra otra publicación (${x.ganador_item}); esta deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
       return { k:"mantener", cls:"neu", t:`Gana nuestra otra publicación (${x.ganador_item}): no se compite contra ella · deja ${pctTxt(r.gHoy,v)}` };
     }
     if(r.promo && r.promo.m*100 >= RG.min && (r.gGanar==null || r.promo.g > r.gGanar))
       return { k:"promo", cls:"ok", p:r.promo.comprador, t:`Entrar en «${r.promo.p.nombre||r.promo.p.tipo}»: el comprador paga ${money(r.promo.comprador)}, ML pone ${money(r.promo.ml)} · margen ${pctTxt(r.promo.g,r.promo.efectivo)}` };
     if(r.ganar!=null && r.ganar >= pisoReal-0.5 && r.ganar < v-0.5)
       return { k:"bajar", cls:"ok", p:r.ganar, t:`Bajar a ${money(r.ganar)} para ganar · margen ${pctTxt(r.gGanar,r.ganar)}` };
-    if(v < pMin-0.5) return { k:"subir", cls:"bad", p:pMin, t:`Hoy deja ${pctTxt(r.gHoy,v)}: subir al piso ${money(pMin)}${r.ganar!=null?" (para ganar piden "+money(r.ganar)+", no conviene)":""}${zmTxt}` };
+    if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Hoy deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${r.ganar!=null?" (para ganar piden "+money(r.ganar)+", no conviene)":""}${zmTxt}` };
     if(r.zm) return { k:"bajar", cls:"warn", p:r.zm.mejor, t:`Bajar a ${money(r.zm.mejor)}: deja más plata que el precio de hoy (corte de ${money(r.zm.corte)})` };
     return { k:"mantener", cls:"neu", t:`Mantener: para ganar piden ${r.ganar!=null?money(r.ganar)+" ("+pctTxt(r.gGanar,r.ganar)+")":"—"}, debajo del piso ${money(pisoReal)}${envDia?" · el que gana tiene envío en el día":""}` };
   }
-  if(v < pMin-0.5) return { k:"subir", cls:"bad", p:pMin, t:`Deja ${pctTxt(r.gHoy,v)}: subir al piso ${money(pMin)}${zmTxt}` };
+  if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
   // no es de catálogo (11/12): sin ventas y >10 % arriba del objetivo → bajar 10 % por semana (igual que motor.ts: cambiar en los dos lados)
   if(x.estado==="sin_catalogo" && !(+x.vendidas>0) && pObj && v > pObj*1.1){
     const hace = Date.now() - ((D.comp.ultCambio||{})[x.item_id]||0);
