@@ -664,9 +664,13 @@ async function cargarPeriodo(refresh){
       fn("prod_dia",{from:R.from,to:R.to}),
     ]);
     D.g = g.data; D.ventas = v.filas||[]; D.prod = p.filas||[]; D.err = null;
-    D.actualizando = !!v.actualizando;
-    // El detalle de ventas estaba atrasado y Vendra lo está releyendo: se vuelve a pedir en 40 s.
-    if(v.actualizando && !refresh){ const clave = R.from+R.to; clearTimeout(D.reTimer); D.reTimer = setTimeout(()=>{ const r2_ = rango(); if(r2_.from+r2_.to===clave) cargarPeriodo(); }, 40000); }
+    /* El detalle de ventas está atrasado (Vendra lo está releyendo) o trae MENOS ventas que Vendra: se vuelve a pedir
+       solo. (12/12/2026) Con ↻ Actualizar, Vendra relee las ventas al mismo tiempo que se pide el detalle y éste
+       llegaba a medias (125 de 165): ahora se marca «actualizando» y se repide hasta 5 veces. */
+    const corto = D.ventas.length < (+D.g.ventas||0);
+    D.reIntentos = (v.actualizando || corto || refresh) ? (D.reIntentos||0) + 1 : 0;
+    D.actualizando = !!v.actualizando || (corto && D.reIntentos <= 5);
+    if((v.actualizando || corto || refresh) && D.reIntentos <= 5){ const clave = R.from+R.to; clearTimeout(D.reTimer); D.reTimer = setTimeout(()=>{ const r2_ = rango(); if(r2_.from+r2_.to===clave) cargarPeriodo(); }, refresh ? 25000 : 40000); }
   }catch(e){ D.err = String(e.message||e); }
   D.cargando = false; pintar();
 }
@@ -901,6 +905,8 @@ function baseResumen(){
    Vendra (ml-ganancias) es la cuenta del período; el Core arma la misma cuenta venta por venta con las ventas YA
    LIQUIDADAS. Concepto por concepto: Vendra, Core, diferencia y por qué. Lo que no tiene explicación queda en rojo. */
 let _cuadre = null;
+/* ¿la venta tiene un reclamo o mediación abierta? (lo trae el tablero En vivo) */
+function enMediacion(v){ const R = (TB.d && TB.d.reclamos && TB.d.reclamos.lista) || []; const ids = (v.order_ids||[]).map(String); return R.find(c=>ids.includes(String(c.recurso))) || null; }
 function cuadreVendra(B, g){
   if(!g || g.facturacion==null) return "";
   const P = B.pend, sp = k => r2(P.reduce((a,v)=>a+(+v[k]||0),0));
@@ -919,11 +925,26 @@ function cuadreVendra(B, g){
   // lo que explican las ventas sin liquidar (Vendra ya las cuenta; el Core espera a que ML las liquide)
   const E = { ventas:-sp("precio"), cargos:-r2(sp("cargos")-sp("retencion")), publi:0, imp:-sp("retencion"), costo:-sp("costo") };
   E.gan = r2(E.ventas - E.cargos - E.publi - E.imp - E.costo);
+  /* (12/12/2026) Ventas sin liquidar que ML todavía no detalla (sus cargos vienen en 0): Vendra ya les calcula cargos
+     e impuestos con lo que informa ML de la orden; el Core espera la liquidación. Si lo que falta es razonable para
+     esas ventas (Vendra mayor, cargos hasta el 45 % e impuestos hasta el 10 % de lo vendido), se explica por ellas;
+     si no, sigue «sin explicar» (así no se tapa un error de verdad). */
+  const sinDet = P.filter(v=>!(+v.comision||+v.costo_fijo||+v.envio||+v.retencion||+v.cobro_mp)), mSD = r2(sinDet.reduce((a,v)=>a+(+v.precio||0),0));
+  if(sinDet.length) for(const [k,tope] of [["cargos",0.45],["imp",0.10]]){ const resto = r2(r2(C[k]-V[k]) - E[k]); if(resto < -0.5 && -resto <= mSD*tope) E[k] = r2(E[k] + resto); }
+  E.gan = r2(E.ventas - E.cargos - E.publi - E.imp - E.costo);
+  /* (12/12/2026) Cupón que paga Mercado Libre (coupon_code/rebate/off): EyG cobra el precio ENTERO y así lo cuenta el
+     Core. Vendra guarda la venta con el cupón restado y se lo devuelve al leer los pagos; al actualizar, a veces todavía
+     no se lo devolvió (visto: venta del 09/12 con cupón de $8.000). Se explica SOLO si la diferencia es exactamente el
+     cupón de ML de una venta del período; cualquier otra cosa sigue «sin explicar». */
+  const X = { ventas:0, cargos:0, publi:0, imp:0, costo:0, gan:0 }; let xTxt = "";
+  { const resto = r2(r2(C.ventas-V.ventas) - E.ventas);
+    if(resto > 0.5){ const c = VR.find(v=>Math.abs(r2((+v.cupon||0)-(+v.cupon_vend||0)) - resto) < 1);
+      if(c){ X.ventas = X.gan = resto; xTxt = `por el cupón de Mercado Libre de la venta del ${esc(String(c.day||"").split("-").reverse().slice(0,2).join("/"))} (${esc(c.titulo)}): ML le paga el precio entero a EyG; Vendra todavía no se lo devolvió a las ventas`; } } }
   const pista = { ventas:"el detalle de ventas está atrasado: tocá ↻ Actualizar", cargos:"cargos que Vendra cuenta y no están en el detalle de las ventas", publi:"publicidad distinta: avisá a sistemas", imp:"impuestos distintos: avisá a sistemas", costo:"el costo con fecha que el Core le manda a Vendra (cada 30 min) todavía no llegó, o hay publicaciones sin producto de Odoo" };
   const filas = [["ventas","Ventas"],["cargos","Cargos de ML (incl. Full y cupones propios)"],["publi","Publicidad"],["imp","Impuestos"],["costo","Costo"],["gan","Ganancia"]];
   let sinExpl = 0;
   const tr = filas.map(([k,lb])=>{
-    const dif = r2(C[k]-V[k]), exp = r2(E[k]), resto = r2(dif-exp);
+    const dif = r2(C[k]-V[k]), exp = r2(E[k]), ex2 = r2(X[k]), resto = r2(dif-exp-ex2);
     const ok = Math.abs(resto) < 1;
     if(!ok && k!=="gan") sinExpl++;
     let por = "";
@@ -931,6 +952,7 @@ function cuadreVendra(B, g){
     else {
       const ps = [];
       if(Math.abs(exp) >= 1) ps.push(`${money(exp)} por ${txtP} (Vendra ya las cuenta; acá entran cuando ML las liquida)`);
+      if(Math.abs(ex2) >= 1) ps.push(`${money(ex2)} ${xTxt}`);
       if(!ok) ps.push(k==="gan" ? `<span class="neg">${money(resto)} por lo de arriba sin explicar</span>` : `<span class="neg">${money(resto)} sin explicar: ${pista[k]}</span>`);
       por = ps.join(" · ");
     }
@@ -939,7 +961,9 @@ function cuadreVendra(B, g){
   const todoIgual = filas.every(([k])=>Math.abs(C[k]-V[k])<1);
   const pantallas = filas.every(([k])=>igualP(k));
   const cabP = pantallas ? `<p style="margin:0 0 8px"><b style="color:var(--ok,#0a7)">✔ Resumen, Ventas y Publicaciones dan lo mismo al centavo</b> en cada concepto.</p>` : `<p style="margin:0 0 8px" class="neg"><b>Las pantallas no coinciden entre sí</b> (en rojo): avisá a sistemas.</p>`;
-  const cab = cabP + (todoIgual ? `<p style="margin:0 0 8px"><b style="color:var(--ok,#0a7)">✔ Igual a Vendra al centavo</b> en ventas, cargos, publicidad, impuestos, costo y ganancia.</p>`
+  const med = P.map(v=>({v, c:enMediacion(v)})).filter(x=>x.c);
+  const cabMed = med.map(({v})=>`<p style="margin:0 0 8px">La venta sin liquidar de <b>${money(v.precio)}</b> del ${esc(String(v.day||"").split("-").reverse().slice(0,2).join("/"))} (${esc(v.titulo)}) está <b>en mediación</b>: Mercado Pago retiene la plata hasta que se resuelva, por eso todavía no entra en la cuenta.</p>`).join("");
+  const cab = cabP + cabMed + (todoIgual ? `<p style="margin:0 0 8px"><b style="color:var(--ok,#0a7)">✔ Igual a Vendra al centavo</b> en ventas, cargos, publicidad, impuestos, costo y ganancia.</p>`
     : sinExpl ? `<p style="margin:0 0 8px" class="neg"><b>Hay diferencias sin explicar con Vendra.</b></p>`
     : `<p style="margin:0 0 8px">Todas las diferencias con Vendra tienen explicación.</p>`);
   _cuadre = { pantallas, todoIgual, sinExpl };
@@ -962,7 +986,7 @@ function pintarResumen(cu, R){
   const sinCostoTxt = cp.sinU ? `<span class="neg">${cp.sinU} u. de ${cp.sinItems} publ. sin costo</span>` : "con el costo del lote vendido";
   cu.innerHTML = `${avisoPubs()}
     ${difVendra ? `<div class="nota aviso"><b>${D.actualizando?"Actualizando el detalle de ventas…":"El detalle de ventas no coincide con Mercado Libre."}</b> Mercado Libre informa ${g.ventas||0} ventas por ${money(g.facturacion)} y el detalle trae ${B.todas} por ${money(B.todasMonto)}.${D.actualizando?" Vendra lo está releyendo: la pantalla se actualiza sola en unos segundos.":" Tocá ↻ Actualizar."} Los números de abajo son de las ventas del detalle.</div>` : ""}
-    ${B.pend.length ? `<div class="nota">${B.pend.length} venta${B.pend.length===1?"":"s"} por ${money(B.pendMonto)} todavía sin liquidar por Mercado Libre: quedan fuera de la cuenta hasta que se liquiden.</div>` : ""}
+    ${B.pend.length ? `<div class="nota">${B.pend.length} venta${B.pend.length===1?"":"s"} por ${money(B.pendMonto)} todavía sin liquidar por Mercado Libre: quedan fuera de la cuenta hasta que se liquiden.${(()=>{ const m = B.pend.filter(v=>enMediacion(v)); return m.length ? ` <b>${m.length===B.pend.length?(m.length===1?"Está":"Están"):m.length+" de ellas "+(m.length===1?"está":"están")} en mediación</b> (${m.map(v=>esc(v.titulo)+" · "+money(v.precio)).join("; ")}): Mercado Pago retiene la plata hasta que se resuelva.` : ""; })()}</div>` : ""}
     ${(+g.percepNoRecupEst) ? `<div class="nota">Las <b>percepciones</b> de los días que Mercado Libre todavía no facturó (${money(g.percepNoRecupEst)}) son <b>estimadas</b> por Vendra con la tasa de la última factura; cuando llega la factura se reemplazan por las reales.</div>`:""}
     <div class="resTop">
       ${tarjetaMargen({ventas,cargos,publi,imp,costo,gan})}
