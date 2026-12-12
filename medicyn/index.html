@@ -65,6 +65,27 @@
   .ofpie{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0} .ofpie label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--gris);flex:1 1 220px}
   .ofpie input{padding:8px 10px;border:1px solid var(--line);border-radius:9px;font:inherit}
   .ofbtn{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+  /* ---- abastecimiento ---- */
+  .subtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .abopc{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:0 0 12px;font-size:13px;color:var(--gris)}
+  .abopc input[type=number]{width:70px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit;margin-left:6px}
+  .abopc select{padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit;margin-left:6px}
+  .abopc .chk{display:flex;gap:6px;align-items:center;cursor:pointer}
+  .abh{font-size:14px;margin:18px 0 8px;color:var(--ink)}
+  table.abt select{max-width:330px;padding:5px 7px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12.5px}
+  .ok-t{color:var(--ok)} .w{color:#9A6B00}
+  .pedidos{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
+  .pedido{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:var(--shadow)}
+  .pedido.sin{border-style:dashed}
+  .pedido .phd{margin-bottom:6px} .pedido table{font-size:12.5px}
+  .pedido .pbtn{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  details.labdesc{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 12px}
+  details.labdesc summary{cursor:pointer;font-size:13px}
+  details.labdesc .tabla-wrap{max-height:360px;overflow:auto}
+  .pedido .pscroll{max-height:320px;overflow:auto}
+  .cobres{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-2px 0 10px;font-size:13px}
+  tbody.grp th{background:var(--agua);text-align:left;padding:10px 8px;font-size:13px;border-top:2px solid var(--line)}
+  .okbox{background:#E5F3EC;color:#1F5E43;border-radius:10px;padding:8px 10px;font-size:13px;margin-top:6px}
   .pstock.sin{color:var(--bad)}
   table.dt{width:100%;border-collapse:collapse;font-size:12.5px}
   table.dt th{text-align:left;font-size:10.5px;letter-spacing:.4px;text-transform:uppercase;color:var(--gris);padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -615,6 +636,7 @@ function pintarShell() {
     <div class="tabs">
       <button class="tab ${S.vista === "afiliado" ? "on" : ""}" data-vista="afiliado">Por afiliado</button>
       <button class="tab ${S.vista === "droga" ? "on" : ""}" data-vista="droga">Por droga</button>
+      <button class="tab ${S.vista === "abast" ? "on" : ""}" data-vista="abast">Abastecimiento</button>
       <button class="tab ${S.vista === "producto" ? "on" : ""}" data-vista="producto">Por producto</button>
       <button class="tab ${S.vista === "vincular" ? "on" : ""}" data-vista="vincular">Para vincular<span class="c">${pendientes}</span></button>
       <a class="tab" href="portal.html" title="Lo que ve un afiliado al entrar">Portal del afiliado (simulación) ↗</a>
@@ -622,7 +644,7 @@ function pintarShell() {
     <div id="zona-filtros"></div>
     <div id="zona"></div>`;
   const zf = document.getElementById("zona-filtros");
-  if (S.vista !== "vincular") {
+  if (S.vista !== "vincular" && S.vista !== "abast") {
     zf.innerHTML = `<div class="filtros">
       <div class="busca"><input type="search" id="f-q" autocomplete="off" placeholder="Buscar droga, producto, afiliado, laboratorio, código… (entiende errores de tipeo)" value="${esc(f.q)}" class="${f.q ? "activo" : ""}">
         <div class="sug" id="f-sug" hidden></div></div>
@@ -648,7 +670,7 @@ function enganchar() {
   document.querySelectorAll("[data-kf]").forEach(b => b.onclick = () => {
     const nf = JSON.parse(b.dataset.kf || "{}");
     S.f = {...F0(), ...nf};
-    if (S.vista === "vincular") S.vista = "afiliado";
+    if (S.vista === "vincular" || S.vista === "abast") S.vista = "afiliado";
     S.limite = 300; pintarShell();
   });
   const q = document.getElementById("f-q");
@@ -746,6 +768,7 @@ function pintarZona() {
   if (S.vista === "vincular") return pintarVincular();
   if (S.vista === "producto") return pintarProductos();
   if (S.vista === "droga") return pintarDrogas();
+  if (S.vista === "abast") return pintarAbast();
   return pintarAfiliados();
 }
 
@@ -1168,6 +1191,419 @@ async function pintarVincular() {
     guardar(i, +sel.value, null);
   });
   z.querySelectorAll("[data-no]").forEach(b => b.onclick = () => guardar(b.dataset.no, null, "Revisado: no está en el catálogo"));
+}
+
+/* ---------- abastecimiento: plan de arranque y compras ----------
+   Cada presentación exacta se cubre con cualquiera de sus productos exactos (los
+   del Anexo y sus equivalentes de otros laboratorios). El plan elige afiliados a
+   los que el stock de hoy les cubre TODO; compras calcula lo que falta para
+   cubrir a todos y a qué proveedor habitual pedírselo (historial de Odoo). */
+const AB = {sub: "plan", pcob: "todas", ccob: "todas", n: 50, soloVig: false, soloCob: true, meses: 1, prods: null, porPres: null, sel: new Map(), msg: {}};
+const labRuido = l => !l || /precio|caja|unidad|\)|troquel|^\?$/i.test(l);
+
+async function cargarAbast() {
+  if (AB.prods || AB.cargando) return;
+  AB.cargando = true;
+  try {
+    AB.prods = await rpc("medicyn_abastecimiento");
+    AB.porPres = new Map();
+    AB.prods.forEach(p => {
+      p.id = +p.id; p.stock = Math.max(0, +p.stock || 0); p.unidades = p.unidades ? +p.unidades : null;
+      p.labk = labRuido(p.lab) ? "" : labKey(p.lab); p.marca = String(p.nombre || "").split(" - ")[0];
+      if (!AB.porPres.has(p.pres)) AB.porPres.set(p.pres, []);
+      AB.porPres.get(p.pres).push(p);
+    });
+  } catch (e) { AB.error = e.message; }
+  AB.cargando = false;
+  if (S.vista === "abast") pintarZona();
+  cargarDescuentos();
+}
+
+// Lo que falta se le compra a Dnm o a Generia (droguerías multimarca). Qué descuento nos dan en cada
+// laboratorio sale de nuestras compras confirmadas a cada una: el descuento es siempre sobre PVP.
+const DROGUERIAS = [{id: 534, nombre: "Dnm Farma S.A", corto: "Dnm"}, {id: 525, nombre: "Drogueria Generia S. R. L.", corto: "Generia"}];
+const mediana = a => { if (!a || !a.length) return null; const s = a.slice().sort((x, y) => x - y); return s[Math.floor((s.length - 1) / 2)]; };
+async function cargarDescuentos() {
+  if (AB.desc || AB.descCargando) return;
+  AB.descCargando = true;
+  try {
+    let L = await EYG.rpc("purchase.order.line", "search_read", [[["partner_id", "in", DROGUERIAS.map(d => d.id)], ["order_id.state", "in", ["purchase", "done"]], ["product_id", "!=", false]]],
+      {fields: ["partner_id", "product_id", "price_unit", "discount", "price_unit_discounted", "date_order"], limit: 20000});
+    L = (L && L.result) || L || [];
+    const ids = [...new Set(L.map(l => l.product_id[0]))];
+    const info = ids.length ? await rpc("medicyn_lab_pvp", {p_ids: ids}) : {};
+    const D = {};
+    DROGUERIAS.forEach(d => D[d.id] = {prod: new Map(), lab: new Map(), lineas: 0});
+    L.forEach(l => {
+      const i = info[l.product_id[0]], t = D[l.partner_id[0]];
+      if (!i || !t || labRuido(i.lab)) return;
+      const k = labKey(i.lab); if (!k) return;
+      // Con descuento cargado, el precio de la línea es el PVP de ese momento: el % es exacto.
+      // Sin descuento, el precio es neto: se compara con el PVP de AlfaBeta sólo si es de fechas cercanas.
+      let d = null;
+      if (l.discount > 0 && l.discount < 100) d = +l.discount;
+      else if (i.pvp > 0 && i.leido && Math.abs(new Date(l.date_order) - new Date(i.leido)) <= 75 * 864e5) {
+        const r = (l.price_unit_discounted || l.price_unit) / i.pvp;
+        if (r > 0.03 && r <= 1.05) d = Math.max(0, (1 - r) * 100);
+      }
+      t.lineas++;
+      if (!t.lab.has(k)) t.lab.set(k, {lab: i.lab, ds: [], prods: new Set()});
+      const lb = t.lab.get(k); lb.prods.add(l.product_id[0]);
+      if (d != null) { lb.ds.push(d); if (!t.prod.has(l.product_id[0])) t.prod.set(l.product_id[0], []); t.prod.get(l.product_id[0]).push(d); }
+    });
+    AB.desc = D;
+  } catch (e) { AB.descError = e.message; }
+  AB.descCargando = false;
+  if (S.vista === "abast") pintarZona();
+}
+// Qué esperamos de una droguería para un producto: su descuento en ese producto, si no el de su laboratorio.
+function esperado(p, pv) {
+  const t = AB.desc && AB.desc[pv]; if (!t || !p) return {pv, d: null, base: null};
+  // el del laboratorio sólo con 2 compras o más: una sola puede ser una promo puntual
+  const dp = t.prod.get(p.id), lb = p.labk ? t.lab.get(p.labk) : null, labOk = lb && lb.ds.length >= 2;
+  const d = dp ? mediana(dp) : labOk ? mediana(lb.ds) : null;
+  const base = dp ? "producto" : labOk ? "laboratorio" : lb ? "trabaja" : null;
+  const costo = d != null && p.pvp > 0 ? p.pvp * (1 - d / 100) : null;
+  // para comparar entre cajas de distinto tamaño: costo por unidad (sin unidades conocidas, se supone caja de 30)
+  return {pv, d, base, n: dp ? dp.length : labOk ? lb.ds.length : 0, costo, costoU: costo != null ? costo / (p.unidades || 30) : null};
+}
+// Rango para elegir: costo neto por unidad conocido > descuento conocido sin PVP > laboratorio que nos venden > nada.
+const nivel = e => e.costo != null ? 3 : e.d != null ? 2 : e.base ? 1 : 0;
+function mejorOpcion(cs) {
+  let best = null;
+  cs.forEach(p => DROGUERIAS.forEach(dr => {
+    const e = {...esperado(p, dr.id), p};
+    const n = nivel(e);
+    const mejor = !best || n > best.n
+      || (n === best.n && (n === 3 ? e.costoU < best.costoU : n === 2 ? e.d > best.d : (p.pvp || 1e15) / (p.unidades || 30) < (best.p.pvp || 1e15) / (best.p.unidades || 30)));
+    if (mejor) best = {...e, n};
+  }));
+  // sin historial con ninguna: se cotiza a Dnm, que nos vendió más laboratorios
+  if (best && best.n === 0) best.pv = DROGUERIAS[0].id;
+  return best;
+}
+const provNombre = id => (DROGUERIAS.find(d => d.id === id) || {}).nombre || "";
+const provCorto = id => (DROGUERIAS.find(d => d.id === id) || {}).corto || "";
+const pct = d => d == null ? "" : `${Math.round(d)}%`;
+const pesos = v => v == null ? "" : "$ " + Math.round(v).toLocaleString("es-AR");
+
+// Cajas por mes de un producto para una medicación (sin unidades conocidas: una caja).
+// Tolerancia de 0,15 caja (unos 4 días): 30 por mes con cajas de 28 (anticonceptivos) es 1 caja, no 2.
+// Anticonceptivos hormonales: cada caja de 21 a 28 es un ciclo, uno por mes, diga lo que diga la dosis.
+const ANTICONC = /etinilestradiol|estradiol|levonorgestrel|gestodeno|desogestrel|drospirenona|dienogest|norgestimato|nomegestrol|clormadinona|ciproterona/i;
+const cajas = (p, r) => !p || !p.unidades ? 1
+  : ANTICONC.test(r.droga || "") && p.unidades >= 21 && p.unidades <= 28 ? 1
+  : Math.max(1, Math.ceil((+r.dosis || p.unidades) / p.unidades - 0.15));
+const vigente = r => r.dias == null || r.dias >= 0;
+const candidatos = pk => (AB.porPres && AB.porPres.get(pk)) || [];
+// Con qué producto se le entrega: el elegido para la presentación, después el recetado, después el de más stock.
+function opciones(r) {
+  const o = S.ofertas.get(r._pk), oid = o ? +o.catalogo_id : 0;
+  return candidatos(r._pk).filter(p => p.activo).sort((a, b) => (+(b.id === oid) - +(a.id === oid)) || (+(b.id === r.catalogo_id) - +(a.id === r.catalogo_id)) || (b.stock - a.stock));
+}
+function medsAfiliado(rs) {
+  let m = rs.filter(r => r.producto);
+  if (AB.soloVig) m = m.filter(vigente);
+  return m;
+}
+
+// Cobertura: la de cada medicación (100 o 40) y la del afiliado según sus medicaciones (100, 40 o ambas).
+const cobMed = r => r.cobertura === 100 ? "100" : r.cobertura === 40 ? "40" : "otro";
+const cobAf = meds => { const s = new Set(meds.map(cobMed)); return s.has("otro") ? "otro" : s.has("100") && s.has("40") ? "mix" : s.has("100") ? "100" : "40"; };
+const COB_ORDEN = ["100", "40", "otro"];
+const COB_TXT = {"100": "Todo al 100%", "40": "Todo al 40%", mix: "Con 100% y 40%", otro: "Cobertura a revisar"};
+const COB_CHIP = {"100": "c100", "40": "c40", mix: "cgris", otro: "cwarn"};
+function calcularPlan(tope) {
+  const rest = new Map(AB.prods.map(p => [p.id, p.stock]));
+  const porAf = new Map();
+  S.filas.forEach(r => { if (!r.nro) return; if (!porAf.has(r.nro)) porAf.set(r.nro, []); porAf.get(r.nro).push(r); });
+  const cands = [], fuera = {vacio: 0, cob: 0, stock: 0, grupo: 0};
+  porAf.forEach((rs, nro) => {
+    const meds = medsAfiliado(rs);
+    if (!meds.length) { fuera.vacio++; return; }
+    if (AB.soloCob && meds.some(r => r.cob_estado !== "OK")) { fuera.cob++; return; }
+    const g = cobAf(meds);
+    if (AB.pcob !== "todas" && g !== AB.pcob) { fuera.grupo++; return; }
+    let score = 0;
+    for (const r of meds) {
+      const cs = opciones(r).filter(p => p.stock > 0);
+      if (!cs.length) { fuera.stock++; return; }
+      score += (+r.dosis || 1) / cs.reduce((t, p) => t + p.stock * (p.unidades || 1), 0);
+    }
+    cands.push({nro, nombre: rs[0].afiliado, meds, score, g});
+  });
+  // primero los que menos stock escaso se llevan: así entran más afiliados completos
+  cands.sort((a, b) => a.score - b.score || a.meds.length - b.meds.length);
+  const elegidos = [];
+  for (const a of cands) {
+    if (elegidos.length >= tope) break;
+    const tomado = new Map(), asig = [];
+    let ok = true;
+    for (const r of a.meds) {
+      const p = opciones(r).find(x => rest.get(x.id) - (tomado.get(x.id) || 0) >= cajas(x, r));
+      if (!p) { ok = false; break; }
+      const c = cajas(p, r); tomado.set(p.id, (tomado.get(p.id) || 0) + c); asig.push({r, p, c});
+    }
+    if (!ok) continue;
+    tomado.forEach((c, id) => rest.set(id, rest.get(id) - c));
+    elegidos.push({...a, asig});
+  }
+  return {elegidos, fuera, cands: cands.length, rest};
+}
+
+// Lo que piden todos los afiliados, por presentación, contra el stock de sus productos exactos.
+
+function pintarAbast() {
+  const z = document.getElementById("zona");
+  if (!AB.prods) {
+    z.innerHTML = AB.error ? `<div class="aviso malo">No se pudo cargar: ${esc(AB.error)}</div>` : `<div class="cargando">Cargando productos exactos y stock…</div>`;
+    cargarAbast(); return;
+  }
+  const sub = `<div class="subtabs"><button class="tab ${AB.sub === "plan" ? "on" : ""}" data-sub="plan">Plan de arranque</button>
+    <button class="tab ${AB.sub === "compras" ? "on" : ""}" data-sub="compras">Compras · pedidos de cotización</button></div>
+    <div class="abopc">
+      ${AB.sub === "plan" ? `<label>Afiliados a cubrir <input type="number" id="ab-n" min="1" max="500" value="${AB.n}"></label>`
+        : `<label>Meses a cubrir <input type="number" id="ab-m" min="1" max="6" value="${AB.meses}"></label>`}
+      ${AB.sub === "plan" ? `<label>Afiliados <select id="ab-pcob">${[["todas", "Todos"], ["100", "Todo al 100%"], ["40", "Todo al 40%"], ["mix", "Con 100% y 40%"]].map(([v, t]) => `<option value="${v}" ${AB.pcob === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`
+        : `<label>Cobertura <select id="ab-ccob">${[["todas", "100% y 40%"], ["100", "Sólo 100%"], ["40", "Sólo 40%"]].map(([v, t]) => `<option value="${v}" ${AB.ccob === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`}
+      <label class="chk"><input type="checkbox" id="ab-vig" ${AB.soloVig ? "checked" : ""}> Sólo autorizaciones vigentes hoy</label>
+      ${AB.sub === "plan" ? `<label class="chk"><input type="checkbox" id="ab-cob" ${AB.soloCob ? "checked" : ""}> Sólo afiliados con la cobertura clara</label>` : ""}
+    </div>`;
+  z.innerHTML = sub + (AB.sub === "plan" ? htmlPlan() : htmlCompras());
+  z.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { AB.sub = b.dataset.sub; pintarZona(); });
+  const on = (id, f) => { const e = document.getElementById(id); if (e) e.onchange = f; };
+  on("ab-n", e => { AB.n = Math.max(1, +e.target.value || 50); pintarZona(); });
+  on("ab-m", e => { AB.meses = Math.max(1, Math.min(6, +e.target.value || 1)); pintarZona(); });
+  on("ab-vig", e => { AB.soloVig = e.target.checked; pintarZona(); });
+  on("ab-cob", e => { AB.soloCob = e.target.checked; pintarZona(); });
+  on("ab-pcob", e => { AB.pcob = e.target.value; pintarZona(); });
+  on("ab-ccob", e => { AB.ccob = e.target.value; pintarZona(); });
+  z.querySelectorAll("[data-portal]").forEach(b => b.onclick = () => { sessionStorage.setItem("medicyn_portal_nro", b.dataset.portal); location.href = "portal.html"; });
+  if (AB.sub === "compras") engancharCompras(z);
+  const ex = document.getElementById("ab-exp"); if (ex) ex.onclick = AB.sub === "plan" ? exportarPlan : exportarCompras;
+}
+
+function htmlPlan() {
+  const max = calcularPlan(Infinity), pl = calcularPlan(AB.n);
+  AB.ultimoPlan = pl;
+  const meds = pl.elegidos.reduce((t, a) => t + a.asig.length, 0), cj = pl.elegidos.reduce((t, a) => t + a.asig.reduce((s, x) => s + x.c, 0), 0);
+  const uso = new Map();
+  pl.elegidos.forEach(a => a.asig.forEach(x => { const u = uso.get(x.p.id) || {p: x.p, c: 0, af: 0, c100: 0, c40: 0}; u.c += x.c; u.af++; if (cobMed(x.r) === "100") u.c100 += x.c; if (cobMed(x.r) === "40") u.c40 += x.c; uso.set(x.p.id, u); }));
+  const venc = pl.elegidos.filter(a => a.meds.some(r => !vigente(r))).length;
+  const grupos = ["100", "40", "mix", "otro"].map(g => ({g, as: pl.elegidos.filter(a => a.g === g), max: max.elegidos.filter(a => a.g === g).length})).filter(x => x.as.length || x.max);
+  const chips = arr => arr.map(x => `<span class="chip ${COB_CHIP[x.g]}">${COB_TXT[x.g]}: <b>${num(x.n)}</b></span>`).join(" ");
+  const fila = (a, x, i) => `<tr>
+      ${i ? "" : `<td rowspan="${a.asig.length}" class="pcel"><div class="afil">${esc(a.nombre)}</div><div class="sub">N° ${esc(a.nro)}</div><button class="lnk" data-portal="${esc(a.nro)}">Ver su portal →</button></td>
+        <td rowspan="${a.asig.length}" class="num pcel"><b>${a.asig.length}</b></td>`}
+      <td><div class="pres-x">${esc(presTexto(x.r))}</div><div class="odoo"><code>${esc(x.p.codigo || "")}</code> ${esc(x.p.nombre)}${x.p.id === x.r.catalogo_id ? "" : ` <span class="chip cok" title="Equivalente exacto: misma droga, concentración y forma">equivalente</span>`}</div>
+        ${vigente(x.r) ? "" : `<div class="sub w">Autorización vencida el ${fecha(x.r.hasta)}</div>`}</td>
+      <td class="num">${num(x.c)}</td><td class="cob">${celdaCob(x.r)}</td></tr>`;
+  return `<div class="intro"><b>Afiliados a los que el stock de hoy les cubre toda la medicación</b>, separados por cobertura: todo al 100%, todo al 40% o con medicaciones de las dos.
+      Cada medicamento se entrega con el producto elegido para su presentación o, si no hay, con el recetado o un equivalente exacto con stock.
+      El stock se reparte: dos afiliados no cuentan la misma caja. Primero entran los que menos stock escaso se llevan, para que entren más.</div>
+    <div class="resumen"><span>${pl.elegidos.length < AB.n ? `<b>Con el stock de hoy alcanza para ${num(max.elegidos.length)} afiliados completos</b>` : `<b>${num(pl.elegidos.length)} afiliados con todo cubierto</b> (el stock alcanzaría para ${num(max.elegidos.length)})`}
+      · ${plural(meds, "medicación", "medicaciones")} · ${plural(cj, "caja", "cajas")} del stock${venc ? ` · <span class="w">${num(venc)} con alguna autorización vencida (Medicyn tiene que renovarla)</span>` : ""}</span>
+      <button class="btn-sec" id="ab-exp">Descargar el plan (CSV)</button></div>
+    <div class="cobres">En el plan: ${chips(grupos.map(x => ({g: x.g, n: x.as.length})))}
+      ${pl.elegidos.length < max.elegidos.length ? `<span class="sub">· el stock alcanzaría para ${grupos.map(x => `${num(x.max)} ${x.g === "mix" ? "con ambas" : x.g === "otro" ? "a revisar" : "al " + x.g + "%"}`).join(", ")}</span>` : ""}</div>
+    <div class="sub" style="margin:-4px 0 10px">No entran: ${num(max.fuera.stock + max.cands - max.elegidos.length)} porque algún medicamento no tiene stock suficiente
+      ${AB.soloCob ? ` · ${num(max.fuera.cob)} con la cobertura a revisar` : ""}${max.fuera.vacio ? ` · ${num(max.fuera.vacio)} sin medicación${AB.soloVig ? " vigente" : ""}` : ""}${max.fuera.grupo ? ` · ${num(max.fuera.grupo)} de otra cobertura` : ""}.</div>
+    ${pl.elegidos.length ? `<div class="tabla-wrap"><table class="t tp"><thead><tr><th>Afiliado</th><th class="num angosto">Medic.</th><th>Medicación → producto que se entrega</th><th class="num angosto">Cajas</th><th>Cobertura</th></tr></thead>
+    ${grupos.filter(x => x.as.length).map(x => `<tbody class="grp"><tr><th colspan="5"><span class="chip ${COB_CHIP[x.g]}">${COB_TXT[x.g]}</span> ${plural(x.as.length, "afiliado", "afiliados")}
+        · ${plural(x.as.reduce((t, a) => t + a.asig.reduce((s, y) => s + y.c, 0), 0), "caja", "cajas")}</th></tr></tbody>
+      ${x.as.map(a => `<tbody class="pac">${a.asig.map((y, i) => fila(a, y, i)).join("")}</tbody>`).join("")}`).join("")}</table></div>
+    <h3 class="abh">Qué sale del stock</h3>
+    <div class="tabla-wrap"><table class="t"><thead><tr><th>Producto</th><th>Laboratorio</th><th class="num">Afiliados</th><th class="num">Cajas al 100%</th><th class="num">Cajas al 40%</th><th class="num">Total</th><th class="num">Stock hoy</th><th class="num">Queda</th></tr></thead><tbody>
+    ${[...uso.values()].sort((a, b) => b.c - a.c).map(u => `<tr><td><code>${esc(u.p.codigo || "")}</code> ${esc(u.p.nombre)}</td><td class="sub">${esc(u.p.lab || "")}</td>
+      <td class="num">${num(u.af)}</td><td class="num">${u.c100 ? num(u.c100) : ""}</td><td class="num">${u.c40 ? num(u.c40) : ""}</td><td class="num"><b>${num(u.c)}</b></td><td class="num">${num(u.p.stock)}</td><td class="num">${num(u.p.stock - u.c)}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="vacio">Con estos filtros el stock de hoy no cubre completo a ningún afiliado.</div>`}`;
+}
+
+function calcularCompras() {
+  const m = new Map();
+  S.filas.forEach(r => {
+    if (!r.producto || !r.nro || (AB.soloVig && !vigente(r))) return;
+    if (!m.has(r._pk)) m.set(r._pk, []);
+    m.get(r._pk).push(r);
+  });
+  const filas = [];
+  m.forEach((rs, pk) => {
+    const cs = candidatos(pk).filter(p => p.activo);
+    const o = S.ofertas.get(pk);
+    const sel = AB.sel.get(pk) || {};
+    // producto: el elegido; si no, el de menor costo neto esperado entre Dnm y Generia
+    let prod = cs.find(p => p.id === (sel.id || (o && +o.catalogo_id)));
+    const sugerido = !prod;
+    const best = mejorOpcion(prod ? [prod] : cs);
+    if (!prod && best) prod = best.p;
+    // droguería: la elegida para este producto; si no, la que mejor lo da
+    const guardado = o && prod && +o.catalogo_id === prod.id && DROGUERIAS.some(d => d.id === +o.proveedor_id) ? +o.proveedor_id : null;
+    const provId = prod ? (sel.prov || guardado || (best ? best.pv : DROGUERIAS[0].id)) : 0;
+    const exp = esperado(prod, provId);
+    // lo que piden, separado por la cobertura de cada medicación
+    const nec = {"100": 0, "40": 0, otro: 0}, af = {"100": new Set(), "40": new Set(), otro: new Set()};
+    rs.forEach(r => { nec[cobMed(r)] += cajas(prod, r) * AB.meses; af[cobMed(r)].add(pacK(r)); });
+    // el stock de cualquier producto exacto de la presentación sirve (convertido a cajas del elegido)
+    const stockEq = prod ? cs.reduce((t, p) => t + (prod.unidades && p.unidades ? p.stock * p.unidades / prod.unidades : p.stock), 0) : 0;
+    // el stock va primero a los del 100%, después a los del 40%
+    let st = stockEq; const fal = {}, disp = {};
+    COB_ORDEN.forEach(k => { disp[k] = st; const usa = Math.min(st, nec[k]); fal[k] = Math.max(0, Math.ceil(nec[k] - usa)); st -= usa; });
+    const ks = AB.ccob === "todas" ? COB_ORDEN : [AB.ccob];
+    const afil = new Set(ks.flatMap(k => [...af[k]])).size;
+    if (!afil) return;
+    const necesita = ks.reduce((t, k) => t + nec[k], 0), faltan = ks.reduce((t, k) => t + fal[k], 0);
+    const cu = exp.costo;
+    filas.push({pk, rs, texto: presTexto(rs[0]), afil, cs, prod, sugerido, necesita, nec, fal, stockEq: Math.floor(AB.ccob === "todas" ? stockEq : disp[AB.ccob]), faltan,
+      provId, exp, costo: cu != null ? cu * faltan : null, costo100: cu != null ? cu * fal["100"] : null, costo40: cu != null ? cu * fal["40"] : null});
+  });
+  return filas.sort((a, b) => b.faltan - a.faltan || b.afil - a.afil);
+}
+
+const BASE_TXT = {producto: "en este producto", laboratorio: "en este laboratorio", trabaja: "nos vende este laboratorio, sin descuento registrado"};
+const baseTxt = e => e.base === "trabaja" ? BASE_TXT.trabaja : e.base ? `${BASE_TXT[e.base]}, según ${e.n} ${e.n === 1 ? "compra" : "compras"}` : "sin historial";
+function htmlLabsDesc() {
+  if (!AB.desc) return "";
+  // laboratorios de los productos exactos que piden los afiliados
+  const pres = new Map();
+  AB.prods.forEach(p => { if (!p.activo || !p.labk) return; if (!pres.has(p.labk)) pres.set(p.labk, {lab: p.lab, pk: new Set()}); pres.get(p.labk).pk.add(p.pres); });
+  const fil = [...pres.entries()].map(([k, x]) => {
+    const c = DROGUERIAS.map(dr => { const lb = AB.desc[dr.id].lab.get(k); return lb ? {d: mediana(lb.ds), c: lb.ds.length, n: lb.prods.size} : null; });
+    return {k, lab: x.lab, n: x.pk.size, c, top: Math.max(...c.map(v => v && v.d != null && v.c >= 2 ? v.d : -1))};
+  }).sort((a, b) => b.top - a.top || b.n - a.n);
+  const con = fil.filter(f => f.c.some(Boolean)).length;
+  const celda = v => v ? `${v.d != null ? `<b>${pct(v.d)}</b>` : `<span class="sub">sin dato</span>`} <span class="sub">· ${plural(v.n, "producto", "productos")}${v.c ? `, ${plural(v.c, "compra", "compras")}` : ""}${v.c === 1 ? " (no se usa: una sola)" : ""}</span>` : `<span class="sub">—</span>`;
+  return `<details class="labdesc"><summary><b>Descuentos por laboratorio</b> según nuestras compras a Dnm y Generia · ${num(con)} de ${num(fil.length)} laboratorios de los productos que piden los afiliados</summary>
+    <div class="sub" style="margin:6px 0">Mediana del descuento sobre PVP de cada compra. Con una sola compra no se usa para sugerir.</div>
+    <div class="tabla-wrap"><table class="t"><thead><tr><th>Laboratorio</th>${DROGUERIAS.map(d => `<th>${d.corto}</th>`).join("")}<th class="num">Presentaciones Medicyn</th></tr></thead><tbody>
+    ${fil.map(f => `<tr><td>${esc(f.lab)}</td>${f.c.map(v => `<td>${celda(v)}</td>`).join("")}<td class="num">${num(f.n)}</td></tr>`).join("")}</tbody></table></div></details>`;
+}
+
+function htmlCompras() {
+  // sin los descuentos todavía no se sugiere nada: se elegiría a ciegas
+  if (!AB.desc && !AB.descError) { cargarDescuentos(); return `<div class="cargando">Leyendo de Odoo las compras a Dnm y Generia para calcular los descuentos…</div>`; }
+  const filas = calcularCompras();
+  AB.ultimasCompras = filas;
+  const falt = filas.filter(f => f.faltan > 0 && f.prod);
+  const sinProd = filas.filter(f => !f.prod);
+  const cub = filas.length - falt.length - sinProd.length;
+  const estado = AB.descError ? `<div class="aviso malo">No se pudo leer el historial de compras de Odoo: ${esc(AB.descError)}. No hay descuentos esperados.</div>` : "";
+  const costo = falt.reduce((t, f) => t + (f.costo || 0), 0), sinCosto = falt.filter(f => f.costo == null).length;
+  const todas = AB.ccob === "todas";
+  const suma = (k, campo) => falt.reduce((t, f) => t + (campo === "c" ? (f["costo" + k] || 0) : f.fal[k]), 0);
+  const otras = falt.reduce((t, f) => t + f.fal.otro, 0);
+  const porCob = todas ? `<div class="cobres">${["100", "40"].map(k => `<span class="chip ${COB_CHIP[k]}">Al ${k}%: <b>${num(suma(k))}</b> cajas${suma(k, "c") ? ` · ~${pesos(suma(k, "c"))}` : ""}</span>`).join(" ")}
+      ${otras ? `<span class="chip cwarn">Cobertura a revisar: <b>${num(otras)}</b> cajas</span>` : ""}<span class="sub">· el stock se reparte primero a los del 100%</span></div>` : "";
+  const celdaFal = f => todas ? `<td class="num">${f.fal["100"] ? num(f.fal["100"]) : ""}</td><td class="num">${f.fal["40"] ? num(f.fal["40"]) : ""}${f.fal.otro ? `<div class="sub w">+${num(f.fal.otro)} a revisar</div>` : ""}</td><td class="num"><b>${num(f.faltan)}</b></td>` : `<td class="num"><b>${num(f.faltan)}</b></td>`;
+  const titCob = todas ? "" : ` con cobertura del <b>${AB.ccob}%</b>`;
+  const ped = new Map(DROGUERIAS.map(d => [d.id, []]));
+  falt.forEach(f => ped.get(f.provId) && ped.get(f.provId).push(f));
+  const opProd = f => f.cs.map(p => ({p, b: mejorOpcion([p])})).sort((a, b) => (nivel(b.b) - nivel(a.b)) || ((a.b.costoU ?? 1e15) - (b.b.costoU ?? 1e15)) || String(a.p.lab).localeCompare(String(b.p.lab), "es"))
+    .map(({p, b}) => `<option value="${p.id}" ${p.id === f.prod.id ? "selected" : ""}>${esc(p.marca)} · ${esc(p.lab || "")}${p.unidades ? ` · x${p.unidades}` : ""}${b.d != null ? ` · −${pct(b.d)} ${provCorto(b.pv)}` : b.base ? ` · ${provCorto(b.pv)} lo trabaja` : ""}</option>`).join("");
+  const opProv = f => DROGUERIAS.map(d => { const e = esperado(f.prod, d.id);
+    return `<option value="${d.id}" ${d.id === f.provId ? "selected" : ""}>${d.corto}${e.d != null ? ` · −${pct(e.d)}` : e.base ? " · lo trabaja" : " · sin historial"}</option>`; }).join("");
+  return `<div class="intro"><b>Lo que falta para cubrir a todos los afiliados</b>${titCob}<b>${AB.meses > 1 ? ` durante ${AB.meses} meses` : " un mes"}</b>, por presentación exacta, a comprarle a <b>Dnm</b> o <b>Generia</b>.
+      Para cada presentación se sugiere el producto exacto con <b>menor costo esperado por unidad</b> (PVP menos el descuento que nos dio esa droguería en ese producto o en su laboratorio).
+      El stock de cualquier producto exacto descuenta. Lo que elijas queda guardado como el producto que entregamos.</div>
+    ${estado}
+    <div class="resumen"><span>${plural(filas.length, "presentación", "presentaciones")} · <b>${num(cub)}</b> cubiertas con el stock · <b>${num(falt.length)}</b> a comprar
+      · ${plural(falt.reduce((t, f) => t + f.faltan, 0), "caja", "cajas")}${costo ? ` · costo estimado <b>${pesos(costo)}</b>${sinCosto ? ` <span class="sub">(sin estimar: ${num(sinCosto)})</span>` : ""}` : ""}</span>
+      <button class="btn-sec" id="ab-exp">Descargar lo que falta (CSV)</button></div>
+    ${porCob}
+    ${htmlLabsDesc()}
+    <div class="tabla-wrap"><table class="t abt"><thead><tr><th>Presentación</th><th class="num angosto">Afil.</th><th class="num angosto">Cajas</th><th class="num angosto">Stock</th>${todas ? `<th class="num angosto">Faltan 100%</th><th class="num angosto">Faltan 40%</th><th class="num angosto">Total</th>` : `<th class="num angosto">Faltan</th>`}
+      <th>Producto a comprar</th><th>Droguería</th><th class="num">Desc.</th><th class="num">Costo estimado</th></tr></thead><tbody>
+    ${falt.map(f => `<tr data-pk="${esc(f.pk)}">
+      <td><div class="pres-x">${esc(f.texto)}</div></td>
+      <td class="num">${num(f.afil)}</td><td class="num">${num(f.necesita)}</td><td class="num">${num(f.stockEq)}</td>${celdaFal(f)}
+      <td><select class="ab-prod">${opProd(f)}</select><div class="sub ${f.sugerido ? "" : "ok-t"}">${f.sugerido ? "sugerido" : "elegido"}</div></td>
+      <td><select class="ab-prov">${opProv(f)}</select>${f.exp.base ? `<div class="sub">${baseTxt(f.exp)}</div>` : `<div class="sub w">sin historial: confirmar en la cotización</div>`}</td>
+      <td class="num">${f.exp.d != null ? `<b>${pct(f.exp.d)}</b>` : "—"}</td>
+      <td class="num">${f.costo != null ? pesos(f.costo) : f.prod.pvp ? `<span class="sub">PVP ${pesos(f.prod.pvp * f.faltan)}</span>` : "—"}</td></tr>`).join("")}</tbody></table></div>
+    <h3 class="abh">Pedidos de cotización${todas ? "" : ` · cobertura del ${AB.ccob}%`}</h3>
+    <div class="pedidos">${[...ped.entries()].map(([pid, fs]) => `<div class="pedido">
+      <div class="phd"><b>${esc(provNombre(pid))}</b> <span class="sub">${plural(fs.length, "producto", "productos")} · ${plural(fs.reduce((t, f) => t + f.faltan, 0), "caja", "cajas")}
+        ${fs.some(f => f.costo != null) ? ` · ~${pesos(fs.reduce((t, f) => t + (f.costo || 0), 0))}` : ""}</span></div>
+      ${fs.length ? `<div class="pscroll"><table class="t">${todas ? `<thead><tr><th>Producto</th><th class="num">Desc.</th><th class="num">100%</th><th class="num">40%</th><th class="num">Total</th></tr></thead>` : ""}<tbody>${fs.map(f => `<tr><td><code>${esc(f.prod.codigo || "")}</code> ${esc(f.prod.nombre)}</td><td class="num">${f.exp.d != null ? pct(f.exp.d) : ""}</td>${todas ? `<td class="num">${f.fal["100"] || ""}</td><td class="num">${f.fal["40"] || ""}</td>` : ""}<td class="num"><b>${num(f.faltan)}</b></td></tr>`).join("")}</tbody></table></div>
+      <div class="pbtn"><button class="btn-sec chico" data-copiar="${pid}">Copiar pedido</button><button class="btn-alt fuerte" data-odoo="${pid}">Crear solicitud de cotización en Odoo</button></div>` : `<div class="sub">Nada para pedirle.</div>`}
+      <div class="pmsg">${AB.msg[pid] || ""}</div></div>`).join("")}
+      ${sinProd.length ? `<div class="pedido sin"><div class="phd"><b>Sin producto exacto activo en el catálogo</b> <span class="sub">${plural(sinProd.length, "presentación", "presentaciones")}: hay que darlo de alta o conseguirlo aparte</span></div>
+        <div class="pscroll"><table class="t"><tbody>${sinProd.map(f => `<tr><td>${esc(f.texto)}</td><td class="num">${plural(f.afil, "afiliado", "afiliados")}</td></tr>`).join("")}</tbody></table></div></div>` : ""}</div>`;
+}
+
+function engancharCompras(z) {
+  z.querySelectorAll("tr[data-pk]").forEach(tr => {
+    const pk = tr.dataset.pk;
+    const sp = tr.querySelector(".ab-prod"), sv = tr.querySelector(".ab-prov");
+    if (sp) sp.onchange = async () => {
+      const id = +sp.value, p = candidatos(pk).find(x => x.id === id);
+      AB.sel.set(pk, {id, prov: mejorOpcion([p]).pv});
+      await guardarEleccion(pk); pintarZona();
+    };
+    if (sv) sv.onchange = async () => {
+      const cur = AB.ultimasCompras.find(f => f.pk === pk);
+      AB.sel.set(pk, {id: cur.prod.id, prov: +sv.value});
+      await guardarEleccion(pk); pintarZona();
+    };
+  });
+  z.querySelectorAll("[data-copiar]").forEach(b => b.onclick = () => {
+    const pid = +b.dataset.copiar, fs = AB.ultimasCompras.filter(f => f.faltan > 0 && f.prod && (f.provId || 0) === pid);
+    const t = `Pedido de cotización · Droguería EyG${AB.ccob === "todas" ? "" : " · afiliados al " + AB.ccob + "%"}\n${pid ? "Proveedor: " + provNombre(pid) + "\n" : ""}\n` + fs.map(f => `• ${f.faltan} u — ${f.prod.nombre}${f.prod.codigo ? " (" + f.prod.codigo + ")" : ""}${AB.ccob === "todas" && f.fal["100"] && f.fal["40"] ? ` [100%: ${f.fal["100"]} · 40%: ${f.fal["40"]}]` : ""}`).join("\n");
+    navigator.clipboard.writeText(t).then(() => { AB.msg[pid] = `<span class="ok-t">Copiado.</span>`; pintarZona(); });
+  });
+  z.querySelectorAll("[data-odoo]").forEach(b => b.onclick = () => crearSolicitud(+b.dataset.odoo));
+}
+
+// Guarda producto (y proveedor) de una presentación como el producto que entregamos.
+async function guardarEleccion(pk) {
+  const f = AB.ultimasCompras.find(x => x.pk === pk); const sel = AB.sel.get(pk); if (!f || !sel) return;
+  try {
+    const o = S.ofertas.get(pk);
+    if (!o || +o.catalogo_id !== sel.id)
+      await rpc("medicyn_ofrecer", {p_clave: pk, p_texto: f.texto, p_catalogo_id: sel.id, p_precio: o && +o.catalogo_id === sel.id ? o.precio_pactado : null, p_nota: o ? o.nota : null});
+    await rpc("medicyn_asignar_proveedor", {p_clave: pk, p_proveedor_id: sel.prov || null, p_proveedor: sel.prov ? provNombre(sel.prov) : null});
+    await cargarOfertas();
+    AB.sel.delete(pk);
+  } catch (e) { alert("No se pudo guardar la elección: " + e.message); }
+}
+
+// Borrador de orden de compra en Odoo = solicitud de cotización. No se confirma ni se envía sola.
+async function crearSolicitud(pid) {
+  const fs = AB.ultimasCompras.filter(f => f.faltan > 0 && f.prod && f.provId === pid);
+  if (!fs.length) return;
+  if (!confirm(`¿Crear en Odoo una solicitud de cotización a ${provNombre(pid)} con ${fs.length} productos (${fs.reduce((t, f) => t + f.faltan, 0)} cajas)?\n\nQueda en borrador, sin precios: se envía y se confirma desde Odoo.`)) return;
+  AB.msg[pid] = `<span class="sub">Creando en Odoo…</span>`; pintarZona();
+  try {
+    for (const f of fs) { if (!AB.sel.has(f.pk)) AB.sel.set(f.pk, {id: f.prod.id, prov: pid}); await guardarEleccion(f.pk); }
+    let u = await EYG.rpc("product.product", "read", [fs.map(f => f.prod.id), ["uom_po_id"]]);
+    u = (u && u.result) || u || [];
+    const uom = Object.fromEntries(u.map(x => [x.id, x.uom_po_id && x.uom_po_id[0]]));
+    const dp = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10) + " 00:00:00";
+    const lines = fs.map(f => [0, 0, Object.assign({product_id: f.prod.id, product_qty: f.faltan, price_unit: 0, name: f.prod.nombre, date_planned: dp}, uom[f.prod.id] ? {product_uom: uom[f.prod.id]} : {})]);
+    let po = await EYG.rpc("purchase.order", "create", [{partner_id: pid, origin: "Medicyn · crónicos IPAM" + (AB.ccob === "todas" ? "" : " · " + AB.ccob + "%"), order_line: lines}]);
+    po = (po && po.result) || po;
+    let nm = await EYG.rpc("purchase.order", "read", [[po], ["name"]]);
+    nm = ((nm && nm.result) || nm || [])[0];
+    AB.msg[pid] = `<div class="okbox">Solicitud <b>${esc(nm ? nm.name : "#" + po)}</b> creada en Odoo con ${fs.length} productos. Revisala y enviala desde <b>Compras → Solicitudes de presupuesto</b>.</div>`;
+  } catch (e) { AB.msg[pid] = `<div class="aviso malo">No se pudo crear en Odoo: ${esc(e.message)}</div>`; }
+  pintarZona();
+}
+
+const csvDescargar = (nombre, cab, filas) => {
+  const q = v => { const s = v == null ? "" : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + cab.join(";") + "\n" + filas.map(f => f.map(q).join(";")).join("\n")], {type: "text/csv;charset=utf-8"}));
+  a.download = `${nombre}-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+};
+function exportarPlan() {
+  const pl = AB.ultimoPlan; if (!pl) return;
+  csvDescargar("medicyn-plan-arranque", ["Cobertura del afiliado", "N° afiliado", "Afiliado", "Medicación (presentación exacta)", "Producto que se entrega", "Código", "Laboratorio", "Cajas", "Cobertura", "Autorizado hasta"],
+    pl.elegidos.slice().sort((a, b) => ["100", "40", "mix", "otro"].indexOf(a.g) - ["100", "40", "mix", "otro"].indexOf(b.g)).flatMap(a => a.asig.map(x => [COB_TXT[a.g], a.nro, a.nombre, presTexto(x.r), x.p.nombre, x.p.codigo, x.p.lab, x.c, x.r.cobertura || x.r.cob_estado, fecha(x.r.hasta)])));
+}
+function exportarCompras() {
+  const fs = (AB.ultimasCompras || []).filter(f => f.faltan > 0 || !f.prod);
+  csvDescargar("medicyn-compras" + (AB.ccob === "todas" ? "" : "-" + AB.ccob), ["Presentación", "Afiliados", "Cajas necesarias", "Stock (en cajas del producto)", "Faltan 100%", "Faltan 40%", "Faltan cobertura a revisar", "Faltan total", "Producto a comprar", "Código", "Laboratorio", "PVP", "Droguería", "Descuento esperado (%)", "Según", "Costo estimado"],
+    fs.map(f => [f.texto, f.afil, f.necesita, f.stockEq, f.fal ? f.fal["100"] : "", f.fal ? f.fal["40"] : "", f.fal ? f.fal.otro : "", f.faltan, f.prod ? f.prod.nombre : "sin producto exacto activo", f.prod ? f.prod.codigo : "", f.prod ? f.prod.lab : "", f.prod ? f.prod.pvp : "",
+      f.provId ? provNombre(f.provId) : "", f.exp && f.exp.d != null ? Math.round(f.exp.d) : "", f.exp ? baseTxt(f.exp) : "", f.costo != null ? Math.round(f.costo) : ""]));
 }
 
 /* ---------- elegir el producto que entrega la droguería ----------

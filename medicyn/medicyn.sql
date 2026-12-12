@@ -755,7 +755,8 @@ begin
       from t left join medicyn_oferta o on o.pres_clave = t.pres_clave
       left join catalogo c on c.id = o.catalogo_id
   ), y as (
-    select x.*, case when x.unidades > 0 and x.dosis_mensual > 0 then ceil(x.dosis_mensual / x.unidades)::int end as envases from x
+    select x.*, case when x.unidades between 21 and 28 and x.droga_texto ~* '(etinilestradiol|estradiol|levonorgestrel|gestodeno|desogestrel|drospirenona|dienogest|norgestimato|nomegestrol|clormadinona|ciproterona)' then 1
+                when x.unidades > 0 and x.dosis_mensual > 0 then greatest(1, ceil(x.dosis_mensual / x.unidades - 0.15))::int end as envases from x
   )
   select jsonb_agg(jsonb_build_object(
       'pres', coalesce(y.pres_texto, y.producto_texto), 'pres_ok', y.pres_clave is not null, 'droga', y.droga_texto,
@@ -780,3 +781,78 @@ revoke all on function public.medicyn_guardar_presentaciones(jsonb), public.medi
 grant execute on function public.medicyn_guardar_presentaciones(jsonb), public.medicyn_ofertas(),
   public.medicyn_ofrecer(text, text, bigint, numeric, text), public.medicyn_guardar_ciclo(date, date, date, text, text, text, text),
   public.medicyn_portal(text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Abastecimiento: con qué productos se cubre cada presentación y a quién
+-- se le compra lo que falta.
+-- ---------------------------------------------------------------------
+alter table public.medicyn_oferta
+  add column if not exists proveedor_id bigint,   -- res.partner de Odoo
+  add column if not exists proveedor    text;
+
+-- Los productos exactos de cada presentación: los del Anexo y sus equivalentes
+-- exactos (misma droga, concentración y forma), con stock, unidades por caja y PVP.
+create or replace function public.medicyn_abastecimiento() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((
+    with cand as (
+      select mp.pres_clave, mp.catalogo_id as id, true as anexo
+        from medicyn_producto mp where mp.catalogo_id is not null and mp.pres_clave is not null
+      union
+      select mp.pres_clave, e.alt_id, false
+        from medicyn_producto mp join medicyn_equivalencia e on e.catalogo_id = mp.catalogo_id and e.nivel = 'exacta'
+       where mp.pres_clave is not null
+    ), c as (
+      select pres_clave, id, bool_or(anexo) as anexo from cand group by 1, 2
+    )
+    select jsonb_agg(jsonb_build_object(
+        'pres', c.pres_clave, 'id', k.id, 'codigo', k.codigo, 'nombre', k.nombre,
+        'lab', k.lab, 'stock', k.stock, 'activo', k.activo,
+        'unidades', medicyn_unidades(btrim(split_part(k.nombre, ' - ', 2))), 'pvp', medicyn__pvp(k.id), 'anexo', c.anexo))
+      from c join catalogo k on k.id = c.id
+     where k.activo or c.anexo), '[]'::jsonb);
+end $$;
+
+-- Laboratorio y PVP (AlfaBeta, con su fecha) de productos: para medir el descuento sobre PVP que dan Dnm y Generia.
+drop function if exists public.medicyn_labs(bigint[]);
+create or replace function public.medicyn_lab_pvp(p_ids bigint[]) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((select jsonb_object_agg(c.id::text, jsonb_build_object('lab', c.lab, 'pvp', a.precio, 'leido', a.leido_en::date, 'nombre', c.nombre))
+    from catalogo c left join lateral (select x.precio, x.leido_en from vademecum_alfabeta_odoo x where x.odoo_product_id = c.id and x.precio > 0 order by x.activo desc nulls last, x.leido_en desc nulls last limit 1) a on true
+    where c.id = any (p_ids)), '{}'::jsonb);
+end $$;
+
+-- A qué proveedor se le compra el producto elegido para una presentación.
+create or replace function public.medicyn_asignar_proveedor(p_clave text, p_proveedor_id bigint, p_proveedor text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare quien text := coalesce(auth.jwt() ->> 'email', session_user);
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  update medicyn_oferta set proveedor_id = p_proveedor_id, proveedor = nullif(btrim(p_proveedor), ''),
+         elegido_por = quien, elegido_en = now()
+   where pres_clave = p_clave;
+  if not found then raise exception 'primero hay que elegir el producto de esa presentación'; end if;
+  return (select to_jsonb(o) from medicyn_oferta o where pres_clave = p_clave);
+end $$;
+
+create or replace function public.medicyn_ofertas() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not medicyn__ok() then raise exception 'sin permiso'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'pres_clave', o.pres_clave, 'pres_texto', o.pres_texto, 'catalogo_id', o.catalogo_id,
+      'codigo', c.codigo, 'nombre', c.nombre, 'lab', c.lab, 'stock', c.stock, 'activo', c.activo,
+      'precio_pactado', o.precio_pactado, 'pvp', medicyn__pvp(o.catalogo_id),
+      'proveedor_id', o.proveedor_id, 'proveedor', o.proveedor,
+      'nota', o.nota, 'elegido_por', o.elegido_por, 'elegido_en', o.elegido_en))
+    from medicyn_oferta o left join catalogo c on c.id = o.catalogo_id), '[]'::jsonb);
+end $$;
+
+revoke all on function public.medicyn_abastecimiento(), public.medicyn_lab_pvp(bigint[]),
+  public.medicyn_asignar_proveedor(text, bigint, text) from anon, public;
+grant execute on function public.medicyn_abastecimiento(), public.medicyn_lab_pvp(bigint[]),
+  public.medicyn_asignar_proveedor(text, bigint, text) to authenticated;
