@@ -1,5 +1,5 @@
 -- =====================================================================
--- Medicyn · afiliados crónicos IPAM (Anexo II C)
+-- Medycin · afiliados crónicos IPAM (Anexo II C)
 -- Módulo independiente del Core. Este archivo tiene SÓLO la estructura:
 -- los datos de los afiliados (nombres, diagnósticos) son datos de salud y
 -- NUNCA van al repo, que es público. Se cargan aparte, directo en Supabase.
@@ -693,7 +693,7 @@ create table if not exists public.medicyn_oferta (
   pres_clave     text primary key,
   pres_texto     text not null,
   catalogo_id    bigint not null,             -- = catalogo.id
-  precio_pactado numeric check (precio_pactado is null or precio_pactado > 0),  -- si se acuerda con Medicyn; si no, PVP AlfaBeta
+  precio_pactado numeric check (precio_pactado is null or precio_pactado > 0),  -- si se acuerda con Medycin; si no, PVP AlfaBeta
   nota           text,
   elegido_por    text,
   elegido_en     timestamptz not null default now()
@@ -964,7 +964,7 @@ grant execute on function public.medicyn_abastecimiento(), public.medicyn_lab_pv
 -- ---------------------------------------------------------------------
 -- Registro de resoluciones: cada cobertura dudosa o vínculo que se
 -- resolvió a mano queda anotado con lo que había antes, lo que quedó, el
--- criterio y quién lo aprobó. "consultar" = se aplicó pero Medicyn tiene
+-- criterio y quién lo aprobó. "consultar" = se aplicó pero Medycin tiene
 -- que confirmarlo (por ejemplo, lo escrito contradice la leyenda).
 -- ---------------------------------------------------------------------
 create table if not exists public.medicyn_resolucion (
