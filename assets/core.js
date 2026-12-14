@@ -755,6 +755,13 @@ window.EYG = (function(){
       path:()=>"finanzas/egresos.html"},
     /* EN PRUEBAS: herramienta para cargar préstamos bancarios (comprobantes OC-X) en Odoo.
        Gateada al super-admin hasta terminarla. */
+    /* Préstamos tomados: el cuadro de cuotas de cada uno cruzado contra Odoo.
+       El estado no se guarda: una cuota figura paga cuando hay un apunte al debe
+       por su capital en la cuenta del préstamo. El cuadro vive en
+       finanzas/prestamos.json (lo carga Claude cuando el banco manda el papel). */
+    {key:"prestamos", dept:"finanzas", grupo:"dia", cat:"El día a día", ico:"📆", titulo:"Préstamos", desc:"El cuadro de cuotas de cada préstamo que debemos, cruzado con Odoo: cuáles están pagas, cuál vence ahora y cuáles venció el banco sin debitar. Con un botón que busca el débito en el extracto y asienta el pago solo.", roles:["finanzas","direccion"], ready:true,
+      pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
+      path:()=>"finanzas/prestamos.html"},
     {key:"creditos-banc", dept:"finanzas", grupo:"cargar", cat:"Cargar y gestionar", ico:"🏦", titulo:"Cargar crédito bancario", desc:"Cargá los préstamos que pedís a los bancos: pegás el PDF del banco y el neto acreditado, y genera el comprobante OC-X en Odoo con capital, interés, sellados, IVA y todas las cuotas.", roles:["finanzas","direccion"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"finanzas/creditos-bancarios.html"},
