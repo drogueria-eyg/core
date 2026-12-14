@@ -227,11 +227,93 @@ language sql immutable set search_path = public as $$
   end
 $$;
 
+-- ¿La ficha ANMAT es de la misma marca? Las palabras propias del nombre (sin la
+-- droga, el laboratorio ni palabras genéricas) tienen que aparecer en el nombre
+-- comercial ANMAT, o al revés. Atrapa fichas atadas a OTRO producto aunque la
+-- concentración no figure en el nombre: MERIDIAN 20 (escitalopram) atado a
+-- MERITAL (memantina), TIADYL atado a BLOPRESS, COPIRON a SINDOLITO.
+-- Si alguna de las dos no tiene palabras propias (genéricos) no se juzga.
+create or replace function public.medicyn_marca_palabras(t text, excluir text) returns text[]
+language sql immutable set search_path = public as $$
+  select coalesce(array_agg(distinct w), '{}') from unnest(regexp_split_to_array(
+           lower(unaccent_simple(coalesce(t, ''))), '[^a-z0-9]+')) w
+   where length(w) >= 3 and w !~ '^[0-9]+$'
+     and w not in ('forte','plus','duo','retard','max','mini','mg','mcg','gramo','gramos','comp','caps','iny',
+                   'gel','crema','spray','nasal','oral','pediatrico','infantil','junior','sol','gotas','jbe',
+                   'susp','ran','rec','lab','laboratorio','richet','gador','elea','roemmers','bago','casasco',
+                   'raffo','teva','sandoz','klonal','denver','farm','pharma','argentina','vannier','microsules',
+                   'lazar','eczane','genomma')
+     and w <> all (regexp_split_to_array(lower(unaccent_simple(coalesce(excluir, ''))), '[^a-z0-9]+'))
+$$;
+
+create or replace function public.medicyn_marca_problema(marca text, nombre_anmat text, excluir text) returns text
+language sql immutable set search_path = public as $$
+  with p as (select medicyn_marca_palabras(marca, excluir) m, medicyn_marca_palabras(nombre_anmat, excluir) n)
+  select case
+    when nombre_anmat is null or cardinality(m) = 0 or cardinality(n) = 0 then null
+    when m && n then null
+    when position(array_to_string(m, '') in regexp_replace(lower(unaccent_simple(nombre_anmat)), '[^a-z0-9]', '', 'g')) > 0
+      or position(array_to_string(n, '') in regexp_replace(lower(unaccent_simple(marca)), '[^a-z0-9]', '', 'g')) > 0
+      then null
+    else 'El nombre dice ' || marca || ' y la ficha ANMAT atada es de ' || nombre_anmat
+  end from p
+$$;
+
 -- Unidades del envase, sólo cuando se pueden leer sin dudas ("comp.x 30" → 30).
 create or replace function public.medicyn_unidades(envase text) returns int
 language sql immutable as $$
   select nullif((regexp_match(coalesce(envase,''), 'x\s*([0-9]+)\s*$', 'i'))[1], '')::int
 $$;
+
+-- ---------------------------------------------------------------------
+-- Unidades por envase, leídas del nombre COMPLETO del producto.
+-- (Antes se leía sólo la segunda parte del nombre y fallaba con formatos
+-- como "NEURYL 2 mg x 30 - BAGÓ" o "MIDAX - 10mg comp.x28 (Nac.)": quedaba
+-- sin unidades y se calculaba 1 caja por mes aunque la dosis pidiera más.)
+-- Los envases hospitalarios o de blísteres múltiples no se dispensan a un
+-- afiliado: medicyn_envase_no_dispensable() los marca y quedan fuera.
+-- ---------------------------------------------------------------------
+create or replace function public.medicyn_envase_no_dispensable(nombre text) returns boolean
+language sql immutable as $$
+  select lower(regexp_replace(coalesce(nombre, ''), '\(precio.*$', '', 'i')) ~
+    ('\(eh\)|\mhosp\M'
+     || '|bl[ií]?s?t?\.?(er)?\s*x\s*[0-9]+\s*(x\s*[0-9]+|comp[a-z.]*\s*x\s*[0-9]+|c[aá]ps[a-z.]*\s*x\s*[0-9]+)'
+     || '|x\s*[0-9]+\s*bl\.|bl\.\s*[0-9]+\s*x\s*[0-9]+')
+$$;
+
+create or replace function public.medicyn_unidades_nombre(nombre text) returns int
+language plpgsql immutable as $$
+declare
+  t  text := lower(regexp_replace(coalesce(nombre, ''), '\(precio.*$', '', 'i'));
+  f  text := '(comprimidos?|compr|comp|tabletas?|tabl|tab|c[aá]psulas?|c[aá]ps|caps|c ps|grageas?|grag|sobres?|sob|parches?|parch|[oó]vulos|ov\.vag|ov(?=[. ])|perlas|chicles?|a\.beb|amp\.beb)';
+  m  text[];
+  p1 text := split_part(t, ' - ', 1);
+  p2 text := split_part(t, ' - ', 2);
+begin
+  if medicyn_envase_no_dispensable(nombre) then return null; end if;
+  -- "eferv.1g 3 tub.x10 comp.": 3 tubos de 10 = 30
+  m := regexp_match(t, '\m([0-9]+)\s*tub[a-z.]*\s*x\s*([0-9]+)');
+  if m is not null then return m[1]::int * m[2]::int; end if;
+  -- "comp.rec.x 30", "cáps.x28", "c ps.x 30" (no "x 5 ml" ni "x 120 dosis")
+  m := regexp_match(t, '(?<![a-z])' || f || '[a-zñáéíóú. /]*?x\s*([0-9]+)(?![0-9]|\s*(ml|g\M|gr|mg|mcg|ds\M|dosis|u\M|ui\M))');
+  if m is not null then return m[2]::int; end if;
+  -- "x 30 comp.rec."
+  m := regexp_match(t, '\mx\s*([0-9]+)\s*' || f);
+  if m is not null then return m[1]::int; end if;
+  -- "tubos x 3"
+  m := regexp_match(t, '\mtubos?\s*x\s*([0-9]+)');
+  if m is not null then return m[1]::int; end if;
+  -- la segunda parte termina en "x N"
+  m := regexp_match(p2, 'x\s*([0-9]+)\s*$');
+  if m is not null then return m[1]::int; end if;
+  -- "NEURYL 2 mg x 30 - BAGÓ", "GLIOSARTAN 40 x 28 TELMISARTÁN"
+  m := regexp_match(p1, '\mx\s*([0-9]+)\s*($|[a-zñáéíóú]{4,})');
+  if m is not null then return m[1]::int; end if;
+  -- "x 30 dosis"
+  m := regexp_match(t, 'x\s*([0-9]+)\s*(dosis|ds)\M');
+  if m is not null then return m[1]::int; end if;
+  return null;
+end $$;
 
 -- ---------------------------------------------------------------------
 -- La clave de cada producto del catálogo (Odoo) para comparar.
@@ -250,7 +332,7 @@ select c.id, c.codigo, c.nombre, c.droga, c.lab, c.forma as forma_ab, c.stock, c
        medicyn_norm(r.forma) as forma_n,
        medicyn_forma_familia(r.forma) as familia,
        ab.conc_ab, ab.abbr_ab, ab.lib_ab,
-       medicyn_unidades(split_part(c.nombre, ' - ', 2)) as unidades,
+       medicyn_unidades_nombre(c.nombre) as unidades,
        chk.problema as anmat_problema
   from public.catalogo c
   cross join lateral (
@@ -271,8 +353,12 @@ select c.id, c.codigo, c.nombre, c.droga, c.lab, c.forma as forma_ab, c.stock, c
   left join public.vademecum_registro r on r.id = pr.registro_id
   left join lateral public.medicyn_formula(coalesce(r.generico_completo, r.generico)) f on true
   left join lateral (
-    select public.medicyn_anmat_problema(ab.conc_ab, ab.abbr_ab, ab.lib_ab,
-                                         coalesce(r.generico_completo, r.generico), r.forma) as problema
+    select coalesce(
+             public.medicyn_anmat_problema(ab.conc_ab, ab.abbr_ab, ab.lib_ab,
+                                           coalesce(r.generico_completo, r.generico), r.forma),
+             public.medicyn_marca_problema(btrim(split_part(c.nombre, ' - ', 1)), r.nombre_comercial,
+                                           coalesce(c.droga, '') || ' ' || coalesce(r.generico_completo, r.generico, ''))
+           ) as problema
   ) chk on true;
 
 revoke all on public.medicyn_clave_v from anon, authenticated;
@@ -333,11 +419,28 @@ begin
       (cl.lib_ab <> b.lib_ab) as choca_lib,
       (b.conc_ab is not null and cl.conc_ab is not null
        and not (medicyn_nums(b.conc_ab) <@ medicyn_nums(cl.conc_ab)
-                or medicyn_nums(cl.conc_ab) <@ medicyn_nums(b.conc_ab))) as choca_dosis
+                or medicyn_nums(cl.conc_ab) <@ medicyn_nums(b.conc_ab))) as choca_dosis,
+      -- Misma fórmula ANMAT pero algo del envase cambia lo que recibe el paciente:
+      case
+        -- por ml: otro volumen por envase o ampolla (halopidol 1 ml / 3 ml)
+        when b.formula ~* '/(ML|DOSIS)'
+             and (regexp_match(lower(b.nombre), '([0-9]+(?:[.,][0-9]+)?)\s*ml'))[1]
+                 is distinct from (regexp_match(lower(cl.nombre), '([0-9]+(?:[.,][0-9]+)?)\s*ml'))[1]
+          then 'Otro volumen: ' || b.envase || ' / ' || cl.envase || ' (cambia la cantidad a entregar)'
+        -- coenvase de dos comprimidos distintos (30+30)
+        when (b.nombre || ' ' || cl.nombre) ~ '\(\s*[0-9]+\s*\+\s*[0-9]+\s*\)'
+          then 'Uno es un coenvase de comprimidos distintos: verificar composición de cada uno'
+        -- micronizado en uno solo
+        when (b.nombre ~* 'microniz') <> (cl.nombre ~* 'microniz')
+          then 'Uno dice micronizado y el otro no'
+        -- parches de otra marca: la ficha no informa la velocidad de liberación
+        when coalesce(b.forma_anmat, '') ~* '(TRANSDERM|PARCHE)' and lower(cl.marca) <> lower(b.marca)
+          then 'Parche de otra marca: la ficha ANMAT no informa velocidad ni duración de liberación'
+      end as choca_envase
     from cl
   ),
   cl3 as (
-    select cl2.*, case when cl2.nivel0 in ('exacta','forma','sal') and (cl2.choca_lib or cl2.choca_dosis)
+    select cl2.*, case when cl2.nivel0 in ('exacta','forma','sal') and (cl2.choca_lib or cl2.choca_dosis or cl2.choca_envase is not null)
                        then 'conflicto' else cl2.nivel0 end as nivel
       from cl2
   ),
@@ -345,6 +448,7 @@ begin
     select cl.*,
       array_remove(array[
         case when cl.nivel = 'conflicto' and cl.choca_lib then 'ANMAT los da como iguales, pero el nombre de uno indica liberación modificada y el del otro no' end,
+        case when cl.nivel = 'conflicto' then cl.choca_envase end,
         case when cl.nivel = 'conflicto' and cl.choca_dosis then 'ANMAT los da como iguales, pero los nombres dicen dosis distintas: ' || b.conc_ab || ' / ' || cl.conc_ab end,
         case when cl.anmat_problema is not null then 'Su ficha ANMAT no coincide con su nombre, no se usó: ' || cl.anmat_problema end,
         case when not cl.via_ok then 'Vía distinta: ' || coalesce(b.via,'?') || ' / ' || coalesce(cl.via,'?') end,
@@ -749,7 +853,7 @@ begin
      order by coalesce(mp.pres_clave, 'txt:' || p.producto_texto), p.fecha_hasta desc nulls last, p.fila desc
   ), x as (
     select t.*, o.catalogo_id, c.codigo, c.nombre, c.lab, c.stock,
-           medicyn_unidades(btrim(split_part(c.nombre, ' - ', 2))) as unidades,
+           medicyn_unidades_nombre(c.nombre) as unidades,
            coalesce(o.precio_pactado, medicyn__pvp(o.catalogo_id)) as precio,
            case when o.precio_pactado is not null then 'pactado' when o.catalogo_id is not null then 'PVP AlfaBeta' end as precio_fuente
       from t left join medicyn_oferta o on o.pres_clave = t.pres_clave
@@ -810,9 +914,9 @@ begin
     select jsonb_agg(jsonb_build_object(
         'pres', c.pres_clave, 'id', k.id, 'codigo', k.codigo, 'nombre', k.nombre,
         'lab', k.lab, 'stock', k.stock, 'activo', k.activo,
-        'unidades', medicyn_unidades(btrim(split_part(k.nombre, ' - ', 2))), 'pvp', medicyn__pvp(k.id), 'anexo', c.anexo))
+        'unidades', medicyn_unidades_nombre(k.nombre), 'pvp', medicyn__pvp(k.id), 'anexo', c.anexo))
       from c join catalogo k on k.id = c.id
-     where k.activo or c.anexo), '[]'::jsonb);
+     where (k.activo or c.anexo) and not medicyn_envase_no_dispensable(k.nombre)), '[]'::jsonb);
 end $$;
 
 -- Laboratorio y PVP (AlfaBeta, con su fecha) de productos: para medir el descuento sobre PVP que dan Dnm y Generia.
