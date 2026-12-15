@@ -113,6 +113,9 @@
   .pk .tick{position:absolute;inset:0;border-radius:14px;display:none;align-items:center;justify-content:center;background:rgba(46,122,78,.12)}
   .pk .tick span{width:56px;height:56px;border-radius:50%;background:var(--vd);color:#fff;font-size:30px;display:flex;align-items:center;justify-content:center;animation:pop .45s cubic-bezier(.2,1.6,.4,1)}
   .pk.listo{border-color:var(--vd)} .pk.listo .tick{display:flex} .pk.listo .ft,.pk.listo .nm{opacity:.4}
+  .pk .falta{position:absolute;right:8px;top:8px;font-size:11px;font-weight:600;padding:3px 7px;border-radius:8px;background:var(--nab);color:var(--na)}
+  .pk.parcial{border-color:var(--na)}
+  .pk-acc{display:flex;gap:8px;flex-wrap:wrap;margin:-4px 0 12px} .pk-acc .nota{font-size:12px;color:var(--g1);align-self:center}
   /* paquetes */
   .grp{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:13px;font-weight:600}
   .pill{font-size:11px;letter-spacing:.6px;text-transform:uppercase;padding:4px 10px;border-radius:99px}
@@ -245,7 +248,7 @@ const MIN = 60e3, NARANJA = 30*MIN, ROJO = 15*MIN, VENTANA = 3*3600e3;
 const R1 = 92, C1 = 2*Math.PI*R1, R2 = 76, C2 = 2*Math.PI*R2;
 const S = { d:null, err:null, cargando:false, off:0, sel:new Set(), primera:true, ventasVistas:null, ventasNuevas:null, fase:null };
 const ahora = () => Date.now() + S.off;     // hora del servidor (no la de la PC)
-const LS = "mlDesp-junto-";                   // productos juntados (en esta computadora, por día)
+const ARMA = "Leo";                            // quien arma los paquetes (Martina le entrega lo separado)
 
 async function llamar(accion, extra){
   const s = await EYG.session();
@@ -304,8 +307,8 @@ function pintar(){
   const cap = document.getElementById("cap"); if(!cap) return;
   if(!S.d){ cap.innerHTML = S.err ? `<div class="err"><b>No pude leer Mercado Libre.</b> ${esc(S.err)} <button class="dz-btn" onclick="cargar(true)">Reintentar</button></div>` : `<div class="spin"></div>`; return; }
   const d = S.d, P = d.despacho, p = plan();
-  const junto = juntados(), pick = productos(p.grupo);
-  const nG = p.grupo.length, nJ = pick.filter(x=>junto.has(x.k)).length;
+  const pick = productos(p.grupo), dDesp = diaDesp(p);
+  const nG = p.grupo.length, nJ = pick.filter(x=>x.ent>=x.qty).length;
   const cuandoC = cuandoDe(p.cierre);
   const vHoy = (d.ventas.lista||[]).filter(v=>diaDe(v.t)===d.hoy);
   const uHoy = vHoy.reduce((a,v)=>a+(v.items||[]).reduce((b,i)=>b+(+i[1]||0),0),0);
@@ -316,17 +319,19 @@ function pintar(){
     <section class="hero" id="hero"></section>
     <div class="pasos">
       ${paso(1, "🖨️ Etiquetas impresas", p.impresas, p.conEtiq, p.conEtiq>p.impresas ? `faltan ${p.conEtiq-p.impresas}` : p.conEtiq ? "todas listas ✓" : nG ? "ML todavía no liberó las etiquetas" : "nada para imprimir")}
-      ${paso(2, "🧺 Productos juntados", nJ, pick.length, pick.length>nJ ? "tocá cada producto cuando lo tengas" : pick.length ? "todo junto ✓" : "nada para juntar")}
+      ${paso(2, `🤝 Entregado a ${ARMA}`, nJ, pick.length, pick.length>nJ ? `tocá cada producto al pasárselo a ${ARMA}` : pick.length ? `${ARMA} tiene todo ✓` : "nada para separar")}
       ${paso(3, "📦 Paquetes armados", p.armados, nG, nG>p.armados ? "marcá cada paquete cerrado" : nG ? "todos armados ✓" : "nada para armar")}
       ${paso(4, "📲 Escaneados al cargar", p.escaneados, nG, nG>p.escaneados ? "control de carga con el escáner" : nG ? "carga completa ✓" : "nada para cargar")}
       ${paso(5, "🚚 Despachados hoy", p.desHoy.length, p.desHoy.length + (p.esHoy ? nG : 0), p.esHoy && p.cierre ? `llevar antes de las ${hora(p.cierre)}` : "salieron del depósito hoy")}
     </div>
     <div class="dcols">
       <div>
-        <div class="sec"><span class="num">2</span><h2>Juntá estos productos</h2><span class="aux">${cuandoC ? `para el despacho de ${esc(cuandoC)}` : ""}</span></div>
-        ${pick.length ? `<div class="picks">${pick.map(x=>`<div class="pk ${junto.has(x.k)?"listo":""}" data-pk="${esc(x.k)}" title="Tocá cuando lo tengas separado">
+        <div class="sec"><span class="num">2</span><h2>Separá y entregá a ${ARMA}</h2><span class="aux">${cuandoC ? `para el despacho de ${esc(cuandoC)}` : ""}</span></div>
+        ${pick.length ? `<div class="pk-acc"><button class="dz-btn pe" id="lstImp">🖨️ Imprimir listado para separar</button>${pick.length>nJ?`<button class="dz-btn" id="entTodo">🤝 Entregué todo a ${ARMA}</button>`:""}<span class="nota">${pick.length>nJ ? `tocá cada producto cuando se lo pases a ${ARMA}` : `${ARMA} ya tiene todo para armar ✓`}</span></div>` : ""}
+        ${pick.length ? `<div class="picks">${pick.map(x=>{ const ok = x.ent>=x.qty, par = x.ent>0 && !ok;
+            return `<div class="pk ${ok?"listo":""} ${par?"parcial":""}" data-pk="${esc(x.k)}" title="${ok?`Entregado a ${ARMA}${x.entEn?" a las "+hora(x.entEn):""}. Tocá para desmarcar`:`Tocá cuando se lo pases a ${ARMA}`}">
             ${foto(x.item_id)?`<div class="ft" style="background-image:${fotoGrande(x.item_id)}"></div>`:`<div class="ft sin">📦</div>`}
-            <div class="cant">${x.qty}</div><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}<div class="pq">en ${x.paquetes} ${pl(x.paquetes,"paquete")}</div><div class="tick"><span>✓</span></div></div>`).join("")}</div>` : `<div class="vacio">No hay nada para juntar 🎉</div>`}
+            ${par?`<div class="falta">faltan ${x.qty-x.ent}</div>`:""}<div class="cant">${x.qty}</div><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}<div class="pq">en ${x.paquetes} ${pl(x.paquetes,"paquete")}</div><div class="tick"><span>✓</span></div></div>`; }).join("")}</div>` : `<div class="vacio">No hay nada para separar 🎉</div>`}
         <div class="sec"><span class="num">·</span><h2>El día en números</h2></div>
         <div class="kpis">
           <div class="kp"><div class="l">Ventas de hoy</div><div class="v" data-cnt="${vHoy.length}">${vHoy.length}</div><div class="s">${uHoy} ${pl(uHoy,"unidad","unidades")}</div></div>
@@ -363,7 +368,13 @@ function pintar(){
   </div>`;
   S.primera = false; S.ventasNuevas = null;
   pintarHero(); contar(cap); tips(cap);
-  cap.querySelectorAll("[data-pk]").forEach(el=>el.onclick=()=>{ const s=juntados(); s.has(el.dataset.pk)?s.delete(el.dataset.pk):s.add(el.dataset.pk); guardarJunto(s); pintar(); if(s.has(el.dataset.pk) && pick.every(x=>s.has(x.k))) festejar("¡Todo juntado! Ahora a armar 📦"); });
+  cap.querySelectorAll("[data-pk]").forEach(el=>el.onclick=()=>{ const x = pick.find(y=>y.k===el.dataset.pk); if(x) entregar(dDesp, [x], !(x.ent>=x.qty)); });
+  const bl = document.getElementById("lstImp"); if(bl) bl.onclick = ()=>imprimirListado(p, pick);
+  const bt2 = document.getElementById("entTodo"); if(bt2) bt2.onclick = async ()=>{
+    const faltan = pick.filter(x=>x.ent<x.qty), u = faltan.reduce((a,x)=>a+x.qty-x.ent,0);
+    const v = await preguntar(`¿Le entregaste todo a ${ARMA}?`, `Quedan marcados como entregados ${faltan.length} ${pl(faltan.length,"producto")} (${u} ${pl(u,"unidad","unidades")}) del despacho de ${cuandoC||"hoy"}. Si alguno no lo tenías, después tocalo para desmarcarlo.`, [["Sí, entregué todo","si"],["Cancelar","no"]]);
+    if(v==="si") entregar(dDesp, faltan, true);
+  };
   cap.querySelectorAll("[data-sel]").forEach(c=>c.onchange=()=>{ c.checked?S.sel.add(c.dataset.sel):S.sel.delete(c.dataset.sel); pintar(); });
   cap.querySelectorAll("[data-arm]").forEach(b=>b.onclick=()=>armar(b.dataset.arm));
   cap.querySelectorAll("[data-imp]").forEach(c=>c.onclick=()=>marcarImpresa([c.dataset.imp], c.dataset.on==="1"));
@@ -430,10 +441,62 @@ function pintarHero(){
 function productos(grupo){
   const m = {};
   for(const a of grupo) for(const it of a.items||[]){ const k = it.item_id+"|"+(it.var||""); (m[k] ||= { k, item_id:it.item_id, titulo:it.titulo, var:it.var, qty:0, paquetes:0 }).qty += it.qty; m[k].paquetes++; }
+  const E = (S.d.entregas||{})[diaDesp(plan())] || {};
+  for(const x of Object.values(m)){ const e = E[x.k]; x.ent = e ? e.qty : 0; x.entEn = e && e.en; }
   return Object.values(m).sort((a,b)=>b.qty-a.qty);
 }
-function juntados(){ try{ return new Set(JSON.parse(localStorage.getItem(LS+S.d.hoy)||"[]")); }catch(e){ return new Set(); } }
-function guardarJunto(s){ localStorage.setItem(LS+S.d.hoy, JSON.stringify([...s])); }
+/* el despacho se identifica por su día de cierre (lo que se separa para ese viaje al punto de entrega) */
+function diaDesp(p){ return p.cierre ? diaDe(p.cierre) : S.d.hoy; }
+async function entregar(dia, xs, on){
+  if(!xs.length) return;
+  const E = ((S.d.entregas ||= {})[dia] ||= {}), antes = xs.map(x=>[x.k, E[x.k]]);
+  for(const x of xs){ if(on) E[x.k] = { qty:x.qty, en:new Date().toISOString() }; else delete E[x.k]; }
+  pintar();
+  if(on){ const q = productos(plan().grupo); if(q.length && q.every(y=>y.ent>=y.qty)) festejar(`¡${ARMA} tiene todo! Ahora a armar 📦`); }
+  try{
+    const r = await llamar("entregado",{ despacho:dia, on, items:xs.map(x=>({ clave:x.k, item_id:x.item_id, var:x.var||null, titulo:x.titulo, qty:x.qty })) });
+    const j = await r.json(); if(!r.ok||!j.ok) throw new Error(j.error||("HTTP "+r.status));
+  }catch(e){ for(const [k,v] of antes){ if(v) E[k] = v; else delete E[k]; } pintar(); aviso("No se pudo guardar: "+e.message, true); }
+}
+/* LISTADO PARA SEPARAR (15/12/2026, Diego: «que Martina pueda imprimir un listado de los productos que debe separar,
+   porque no va a andar mirando la pantalla»). Hoja A4 en blanco y negro: productos de la A a la Z con casilla, y
+   abajo el detalle por paquete para quien arma. */
+function imprimirListado(p, pick){
+  const w = window.open("", "_blank"); if(!w){ aviso("El navegador bloqueó la ventana: permití las ventanas emergentes", true); return; }
+  const G = p.grupo, cuando = cuandoDe(p.cierre), dia = p.cierre ? fDiaCorto.format(new Date(p.cierre)) : "";
+  const xs = pick.slice().sort((a,b)=>a.titulo.localeCompare(b.titulo,"es"));
+  const u = xs.reduce((a,x)=>a+x.qty,0);
+  const img = id => { const f = foto(id); return f ? `<img src="${esc(f.replace(/-I\.(webp|jpg|png)$/i,"-O.$1"))}" onerror="this.onerror=null;this.src='${esc(f)}'">` : ""; };
+  const filas = xs.map((x,i)=>`<tr class="${x.ent>=x.qty?"ya":""}"><td class="ck"><span class="caja">${x.ent>=x.qty?"✓":""}</span></td><td class="ft">${img(x.item_id)}</td><td><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}</td><td class="q">${x.qty}</td><td class="pq">${x.paquetes}</td><td class="ck"><span class="caja">${x.ent>=x.qty?"✓":""}</span></td></tr>`).join("");
+  const paqs = G.slice().sort((a,b)=>String(a.comprador||"").localeCompare(String(b.comprador||""))).map((a,i)=>`<div class="paq"><span class="caja"></span><div><b>${i+1}.</b> ${(a.items||[]).map(it=>`<b>${it.qty}×</b> ${esc(it.titulo)}${it.var?` <i>(${esc(it.var)})</i>`:""}`).join(" · ")}<div class="cl">${esc(a.comprador||"")} · envío ${a.shipment_id}</div></div></div>`).join("");
+  w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Separar · despacho ${esc(cuando)}</title><style>
+    @page{size:A4;margin:12mm}
+    *{box-sizing:border-box} body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:12px}
+    .top{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:6px;margin-bottom:8px}
+    h1{font-size:20px;margin:0} .sub{font-size:12px;color:#444;margin-top:3px} .der{text-align:right;font-size:11px;color:#444}
+    .tot{font-size:13px;margin:6px 0 8px} .tot b{font-size:15px}
+    table{width:100%;border-collapse:collapse} th{font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:#555;text-align:left;border-bottom:1px solid #111;padding:4px}
+    td{border-bottom:1px solid #ccc;padding:5px 4px;vertical-align:middle} tr{page-break-inside:avoid}
+    td.ft{width:52px} td.ft img{width:46px;height:46px;object-fit:contain;display:block}
+    .nm{font-size:12.5px;font-weight:bold;line-height:1.25} .vr{font-size:11px;color:#444;margin-top:2px}
+    td.q{font-size:22px;font-weight:bold;text-align:center;width:56px} td.pq{text-align:center;width:56px;color:#444}
+    td.ck{width:44px;text-align:center} .caja{display:inline-flex;width:20px;height:20px;border:2px solid #111;border-radius:3px;align-items:center;justify-content:center;font-weight:bold;flex-shrink:0}
+    tr.ya td{color:#777} tr.ya .nm{text-decoration:line-through}
+    h2{font-size:14px;margin:16px 0 6px;border-bottom:1px solid #111;padding-bottom:3px;page-break-after:avoid}
+    .paq{display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-bottom:1px dashed #ccc;page-break-inside:avoid;font-size:11.5px;line-height:1.35} .paq .cl{color:#555;font-size:10.5px}
+    .firma{display:flex;gap:24px;margin-top:18px;font-size:12px;page-break-inside:avoid} .firma div{flex:1;border-top:1px solid #111;padding-top:4px}
+    @media screen{body{max-width:800px;margin:20px auto;padding:0 16px}}
+  </style></head><body>
+    <div class="top"><div><h1>Para separar · despacho de ${esc(cuando)}</h1><div class="sub">${esc(dia)}${p.cierre?` · cierre en el punto de entrega ${hora(p.cierre)} · todo listo antes de las ${hora(new Date(Date.parse(p.cierre)-30*MIN).toISOString())}`:""}</div></div>
+      <div class="der">Droguería EyG · Mercado Libre<br>impreso ${esc(fDiaCorto.format(new Date(ahora())))} ${hora(new Date(ahora()).toISOString())}</div></div>
+    <div class="tot"><b>${xs.length}</b> ${pl(xs.length,"producto")} · <b>${u}</b> ${pl(u,"unidad","unidades")} · <b>${G.length}</b> ${pl(G.length,"paquete")}</div>
+    <table><thead><tr><th>Separado</th><th></th><th>Producto</th><th style="text-align:center">Cant.</th><th style="text-align:center">Paquetes</th><th>A ${esc(ARMA)}</th></tr></thead><tbody>${filas}</tbody></table>
+    <h2>Detalle por paquete (para armar)</h2>${paqs}
+    <div class="firma"><div>Entregó</div><div>Recibió (${esc(ARMA)})</div><div>Hora</div></div>
+    <script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script>
+  </body></html>`);
+  w.document.close();
+}
 
 function paquetes(p){
   const d = S.d, NOM = { atrasado:["Atrasados","ro"], hoy:["Hoy","na"], manana:["Mañana","pe"], proximos:["Después","gr"], sin_fecha:["Sin fecha de ML","gr"] };
