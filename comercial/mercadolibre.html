@@ -518,6 +518,18 @@ async function leerVinculos(){
   D.cv = {};
   const cv = await EYG.supa().from("ml_costo_venta").select("pack_key,item_id,unidades,costo_unit,nota");
   if(!cv.error) for(const r of (cv.data||[])) D.cv[r.pack_key+"|"+r.item_id] = { u:+r.unidades||0, costo:+r.costo_unit||0, nota:r.nota||"" };
+  /* DEPÓSITO VIT (15/12/2026): la venta que se descontó de Vit va al costo FIFO de Vit (por unidad de Odoo ×
+     factor = por unidad de la publicación). Las de ml_costo_venta (cargadas a mano) mandan si hubiera las dos. */
+  const vs = await EYG.supa().from("vit_salidas").select("pack_key,item_id,unidades_ml,factor,costo_unit,costo_detalle").eq("estado","hecho").neq("item_id","DROGUERIA");
+  // costos de Vit para precios (mismo cálculo que vitCostos de ml-vendra): capas FIFO = ingresos − lo que salió
+  D.vitC = {};
+  const vi = await EYG.supa().from("vit_ingresos").select("product_id,fecha,id,cantidad,costo_unit").order("fecha").order("id");
+  const vh = await EYG.supa().from("vit_salidas").select("product_id,cantidad").eq("estado","hecho");
+  if(!vi.error && !vh.error){
+    const usado = {}; for(const r of (vh.data||[])) usado[r.product_id]=(usado[r.product_id]||0)+(+r.cantidad);
+    for(const r of (vi.data||[])){ const o = D.vitC[r.product_id] ||= {ultimo:0, proximo:null, resto:0, _g:usado[r.product_id]||0}; o.ultimo=+r.costo_unit; const t=Math.min(+r.cantidad, o._g); o._g-=t; const q=+r.cantidad-t; if(q>1e-9){ if(o.proximo==null) o.proximo=+r.costo_unit; o.resto+=q; } }
+  }
+  if(!vs.error) for(const r of (vs.data||[])){ const k=r.pack_key+"|"+r.item_id; if(D.cv[k] || r.costo_unit==null || (r.costo_detalle&&+r.costo_detalle.sin_costo>0)) continue; D.cv[k] = { u:+r.unidades_ml||0, costo:r2((+r.costo_unit)*(+r.factor||1)), nota:"Depósito Vit (FIFO)" }; }
 }
 async function guardarVinculos(filas){
   const j = await fn("vincular", {filas});
@@ -949,7 +961,7 @@ function costoPeriodo(){
 function pintar(){
   const cap = document.getElementById("cap"); if(!cap) return;
   const R = rango();
-  const tabs = [["tablero","● En vivo","Ventas de hoy, qué hay que despachar y cuándo, lo despachado y la reputación: se actualiza solo cada minuto"],["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"],["comp","Competencia","Contra quién compite cada publicación de catálogo, a qué precio se gana y si ese precio deja el margen mínimo"],["motor","Motor de precios","Piso, objetivo y lista de cada publicación según su rol, y qué haría el motor (por ahora sólo sugiere)"],["vinc","Productos ↔ Odoo","Qué producto de Odoo vende cada publicación y cuántas unidades salen por venta: la base del costo y de las automatizaciones"]];
+  const tabs = [["tablero","● En vivo","Ventas de hoy, qué hay que despachar y cuándo, lo despachado y la reputación: se actualiza solo cada minuto"],["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"],["comp","Competencia","Contra quién compite cada publicación de catálogo, a qué precio se gana y si ese precio deja el margen mínimo"],["motor","Motor de precios","Piso, objetivo y lista de cada publicación según su rol, y qué haría el motor (por ahora sólo sugiere)"],["vinc","Productos ↔ Odoo","Qué producto de Odoo vende cada publicación y cuántas unidades salen por venta: la base del costo y de las automatizaciones"],["vit","Depósito Vit","La mercadería de ML en su estantería aparte: stock, costos propios y ventas descontadas, sin tocar la droguería"]];
   cap.innerHTML = `
     <div class="barra">
       <select id="per" title="Qué período mirar. Los números de Mercado Libre se cuentan por fecha de la venta (hora de Argentina).">
@@ -970,6 +982,7 @@ function pintar(){
   const cu = document.getElementById("cuerpo");
   if(ST.tab==="tablero"){ cap.querySelectorAll("#per,.rango,#refrescar,#soloAct").forEach(x=>x.style.display="none"); pintarTablero(cu); return; }   // en vivo: no usa el período
   if(ST.tab==="vinc"){ pintarVinc(cu); return; }   // no depende del período
+  if(ST.tab==="vit"){ pintarVit(cu); return; }     // Depósito Vit: tampoco
   if(ST.tab==="comp"){ pintarComp(cu); return; }   // tampoco: es la foto de ahora
   if(ST.tab==="motor"){ pintarMotor(cu); return; }  // la foto de ahora; usa el período cargado sólo para el margen real
   if(D.cargando){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Trayendo los números de Mercado Libre (${esc(R.label)})…</p>`; return; }
@@ -1556,10 +1569,12 @@ function calcComp(x){
   // publicación. Regla de Diego (3/12/2026): «los valores que mandan son los que hoy tiene Odoo».
   // Es el costo de reponer, el que importa para decidir el precio que viene; las ventas ya hechas
   // siguen con el costo del lote que se estaba vendiendo (costoItem).
-  const cOdoo = c.pr ? r2(costoProd(c.pr) * (c.factor||1)) : 0;
+  // DEPÓSITO VIT (15/12/2026): con stock con costo en Vit, manda el costo de Vit (reposición = último ingreso a Vit). Igual que motor.ts
+  const vt = c.pr ? (D.vitC||{})[c.pr.id] : null, enVit = !!vt && vt.resto>0 && vt.ultimo>0;
+  const cOdoo = enVit ? r2(vt.ultimo*(c.factor||1)) : c.pr ? r2(costoProd(c.pr) * (c.factor||1)) : 0;
   // Liquidación (11/12/2026, Diego: «los repelentes se están liquidando porque son muy viejos»): no se
   // vuelven a comprar, así que el costo que cuenta es el del lote que se vende (costo de venta), no el de reponer.
-  const cBase = RG.rol==="liquidar" && +c.unit>0 ? r2(+c.unit) : cOdoo;
+  const cBase = RG.rol==="liquidar" && enVit && vt.proximo ? r2(vt.proximo*(c.factor||1)) : RG.rol==="liquidar" && +c.unit>0 ? r2(+c.unit) : cOdoo;
   const costo = cBase>0 ? cBase : null;
   // lista real: la que informan las promos (original_price); el «price» de la publicación a veces viene rebajado (igual que motor.ts: cambiar en los dos lados)
   const venta = +x.precio_venta || +x.precio || 0, ganar = x.precio_ganar!=null ? +x.precio_ganar : null;
@@ -2457,6 +2472,140 @@ function enganchesTablero(el, d, V, P, gruposHtml){
   };
 }
 function haceTxt(iso){ const m = Math.max(0, Math.round((Date.now()-Date.parse(iso))/60000)); return m<60 ? m+" min" : m<1440 ? Math.round(m/60)+" h" : Math.round(m/1440)+" días"; }
+
+/* ---------- DEPÓSITO VIT (15/12/2026) ----------
+   Diego: «un depósito paralelo al general, Depósito Vit, con la mercadería publicada en ML en una estantería
+   aparte; en el Core una sección para llevar los costos de este depósito, así no pisamos los costos del
+   depósito general; cuando se vende en ML, Core y Odoo descuentan desde este depósito, sin afectar al general,
+   con un ajuste de inventario». En Odoo es la ubicación «Depósito Vit» (fuera del almacén EYG: no se suma al
+   stock de la droguería). Todo pasa por ml-vendra (vit.ts): traspaso con conteo físico, costo por capas FIFO,
+   descuento automático de cada venta (lote que vence primero). Nada de esto toca los costos de la droguería. */
+const VIT_EST = { hecho:["Descontada","ok"], sin_stock:["Sin stock en Vit","warn"], sin_vinculo:["Sin producto de Odoo","warn"], error:["Revisar","bad"], revertido:["Revertida","neu"] };
+function pintarVit(cu){
+  document.getElementById("cap").querySelectorAll("#per,.rango,#refrescar,#soloAct").forEach(x=>x.style.display="none");   // no depende del período
+  if(!D.vit && !D.vitErr){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Leyendo el Depósito Vit en Odoo…</p>`; leerVit().then(()=>{ if(ST.tab==="vit") pintar(); }); return; }
+  if(D.vitErr){ cu.innerHTML = `<div class="card" style="padding:14px 16px">No se pudo leer el Depósito Vit: ${esc(D.vitErr)} <button class="btn" id="vitRe">Reintentar</button></div>`; document.getElementById("vitRe").onclick=()=>{ D.vitErr=null; pintar(); }; return; }
+  const V = D.vit, cfg = V.config, P = V.productos||[];
+  const nom = {}; for(const p of P) nom[p.product_id] = p.nombre;
+  const fh = d => d ? new Date(d).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}) : "—";
+  const valor = P.reduce((a,p)=>a+(+p.valor||0),0), unidades = P.reduce((a,p)=>a+(+p.stock_vit||0),0);
+  const pend = (V.salidas||[]).filter(s=>s.estado!=="hecho" && s.estado!=="revertido");
+  const difs = P.filter(p=>Math.abs(+p.diferencia||0)>0.0001);
+  const ult = cfg.ultima;
+  cu.innerHTML = `
+    <div class="card" style="padding:14px 16px;margin-bottom:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+        <div><b>Descuento automático de las ventas de ML:</b> ${cfg.activo ? `<span class="pill ok">PRENDIDO</span> desde ${fh(cfg.desde)}` : `<span class="pill neu">APAGADO</span> las ventas no se descuentan de Vit todavía`}
+          ${ult ? `<br><small style="color:var(--gris2)">Última vuelta ${fh(ult.ts)}: ${ult.hechas} descontada${ult.hechas===1?"":"s"}, ${ult.pendientes} pendiente${ult.pendientes===1?"":"s"}${ult.errores?`, <b class="neg">${ult.errores} con error</b>`:""}. Corre sola cada 30 minutos.</small>` : ""}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn pri" id="vitTras" title="Pasar mercadería contada de la droguería a la estantería de Vit">⇢ Traspasar desde la droguería</button>
+          <button class="btn" id="vitDev" title="Volver a la droguería algo que se pasó de más">⇠ Devolver a la droguería</button>
+          ${cfg.activo ? `<button class="btn" id="vitYa" title="Descontar ahora las ventas nuevas, sin esperar la vuelta de los 30 minutos">↻ Descontar ahora</button>` : ""}
+          <button class="btn" id="vitOnOff">${cfg.activo ? "Apagar el descuento" : "Prender el descuento automático"}</button>
+        </div>
+      </div>
+    </div>
+    <div class="kpis" style="margin-bottom:14px">
+      <div class="kpi"><div class="lb">Unidades en Vit</div><div class="vl">${unidades.toLocaleString("es-AR")}</div><div class="sub">${P.filter(p=>+p.stock_vit>0).length} productos</div></div>
+      <div class="kpi"><div class="lb">Valor al costo de Vit</div><div class="vl">${money(valor)}</div><div class="sub">lo que costó lo que queda</div></div>
+      <div class="kpi"><div class="lb">Ventas pendientes</div><div class="vl">${pend.length}</div><div class="sub">${pend.length?"sin descontar: mirá abajo":"todas descontadas"}</div></div>
+      <div class="kpi"><div class="lb">Odoo ≠ costos</div><div class="vl">${difs.length}</div><div class="sub">${difs.length?"stock sin capa de costo":"coinciden"}</div></div>
+    </div>
+    ${pend.length ? `<div class="card" style="padding:14px 16px;margin-bottom:14px;border-color:var(--warn)"><h3 style="margin:0 0 8px">Ventas sin descontar (${pend.length})</h3>
+      <p class="tbcS">«Sin stock en Vit»: falta traspasar ese producto; en cuanto se traspase, se descuenta sola en la próxima vuelta. «Revisar»: se cortó a mitad o falló en Odoo; no se reintenta sola para no descontar dos veces.</p>
+      <div class="tw"><table class="t"><thead><tr><th>Venta</th><th>Publicación</th><th>Producto</th><th class="n">Unidades</th><th>Estado</th></tr></thead><tbody>
+      ${pend.map(s=>`<tr><td>${fh(s.fecha_venta)}<br><small>${esc(String(s.pack_key).replace(/^[po]/,""))}</small></td><td>${esc(s.item_id)}</td><td>${esc(nom[s.product_id]||("#"+s.product_id))}</td><td class="n">${s.cantidad}</td><td><span class="pill ${VIT_EST[s.estado][1]}">${VIT_EST[s.estado][0]}</span><br><small>${esc(s.error||"")}</small></td></tr>`).join("")}
+      </tbody></table></div></div>` : ""}
+    <div class="card" style="padding:14px 16px;margin-bottom:14px"><h3 style="margin:0 0 8px">Stock y costo en Vit</h3>
+      ${P.length ? `<div class="tw"><table class="t"><thead><tr><th>Producto</th><th>Lotes (vence)</th><th class="n">En Vit</th><th class="n">En la droguería</th><th class="n">Costo próxima unidad</th><th class="n">Valor</th></tr></thead><tbody>
+      ${P.map(p=>`<tr><td>${esc(p.nombre)}<br><small style="color:var(--gris2)">${esc(p.codigo||"")}</small></td><td>${(p.lotes||[]).map(l=>`${esc(l.lote||"sin lote")} <small>(${l.vence?l.vence.split("-").reverse().join("/"):"—"})</small>: <b>${+l.q}</b>`).join("<br>")||"—"}</td><td class="n"><b>${+p.stock_vit}</b>${Math.abs(+p.diferencia||0)>0.0001?`<br><span class="pill bad" title="Lo que dice Odoo en Vit menos lo que tiene costo cargado">${p.diferencia>0?"+":""}${p.diferencia} sin capa de costo</span>`:""}</td><td class="n">${+p.stock_drogueria}</td><td class="n">${p.costo_proximo!=null?money(p.costo_proximo):"—"}</td><td class="n">${money(p.valor)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="tbcS">Todavía no hay mercadería en Vit. Apartá en la estantería lo publicado en ML, contalo por producto y lote, y cargalo con «Traspasar desde la droguería».</p>`}
+    </div>
+    <div class="card" style="padding:14px 16px;margin-bottom:14px"><h3 style="margin:0 0 8px">Ingresos a Vit (capas de costo)</h3>
+      <p class="tbcS">Cada ingreso entra con su costo. Las ventas salen al costo del ingreso más viejo que quede (FIFO). Corregir un costo vale para lo que se venda después; lo ya vendido no cambia.</p>
+      ${(V.ingresos||[]).length ? `<div class="tw"><table class="t"><thead><tr><th>Fecha</th><th>Producto</th><th>Lote</th><th class="n">Cantidad</th><th class="n">Costo unitario</th><th>Origen</th><th></th></tr></thead><tbody>
+      ${V.ingresos.map(i=>`<tr><td>${fh(i.fecha)}</td><td>${esc(nom[i.product_id]||("#"+i.product_id))}${i.nota?`<br><small style="color:var(--gris2)">${esc(i.nota)}</small>`:""}</td><td>${esc(i.lote||"—")}</td><td class="n">${+i.cantidad}</td><td class="n"><b>${money(i.costo_unit)}</b></td><td>${esc(i.origen)}<br><small>${esc(i.odoo_ref||"")}</small></td><td><button class="btn" data-vcosto="${i.id}" title="Corregir el costo de este ingreso">✎</button></td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="tbcS">Sin ingresos todavía.</p>`}
+    </div>
+    <div class="card" style="padding:14px 16px"><h3 style="margin:0 0 8px">Ventas descontadas de Vit</h3>
+      ${(V.salidas||[]).filter(s=>s.estado==="hecho").length ? `<div class="tw"><table class="t"><thead><tr><th>Venta</th><th>Publicación</th><th>Producto</th><th class="n">Unidades</th><th>Lote</th><th class="n">Costo unitario</th></tr></thead><tbody>
+      ${V.salidas.filter(s=>s.estado==="hecho").map(s=>`<tr><td>${fh(s.fecha_venta)}<br><small>${esc(String(s.pack_key).replace(/^[po]/,""))}</small></td><td>${s.item_id==="DROGUERIA"?"Devuelto a la droguería":esc(s.item_id)}</td><td>${esc(nom[s.product_id]||("#"+s.product_id))}</td><td class="n">${+s.cantidad}${s.factor>1?`<br><small>${s.unidades_ml} × ${s.factor}</small>`:""}</td><td>${(s.lotes||[]).map(l=>esc(l.lote||"—")+(+l.q!==+s.cantidad?` (${l.q})`:"")).join(", ")}</td><td class="n">${s.costo_unit!=null?money(s.costo_unit):"—"}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="tbcS">Ninguna todavía.</p>`}
+    </div>`;
+  document.getElementById("vitTras").onclick = ()=>vitTraspasoVentana();
+  document.getElementById("vitDev").onclick = ()=>vitDevolverVentana();
+  const ya = document.getElementById("vitYa"); if(ya) ya.onclick = async()=>{ ya.disabled=true; ya.textContent="Descontando…"; try{ const r=await fn("vit_descontar"); await leerVit(); pintar(); if(r.ocupado) ventana("Descontar ahora","<p>Ya hay una vuelta en curso; en un minuto se ve el resultado.</p>"); }catch(e){ ventana("No se pudo descontar", `<p>${esc(e.message)}</p>`); ya.disabled=false; } };
+  document.getElementById("vitOnOff").onclick = ()=>vitOnOffVentana(cfg.activo);
+  cu.querySelectorAll("[data-vcosto]").forEach(b=>b.onclick=()=>vitCostoVentana(+b.dataset.vcosto));
+}
+async function leerVit(){ try{ D.vit = await fn("vit_estado"); D.vitErr=null; }catch(e){ D.vitErr = String(e.message||e); } }
+
+function vitOnOffVentana(activo){
+  ventana(activo ? "Apagar el descuento automático" : "Prender el descuento automático", activo
+    ? `<p>Las ventas nuevas de ML dejan de descontarse de Vit. Lo ya descontado queda como está.</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Apagar</button></div>`
+    : `<p>Desde <b>este momento</b>, cada venta pagada de ML se descuenta sola de Vit en Odoo (ajuste de inventario, del lote que vence primero), sin tocar la droguería. Las ventas de antes no se tocan.</p>
+       <p><b>Antes de prender:</b> tiene que estar traspasado lo contado. Y desde ahora <b>nadie descuenta a mano las ventas de ML</b> en Odoo (los ajustes que se hacían por cada venta), porque se descontaría dos veces.</p>
+       <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Prender</button></div>`, 560);
+  document.getElementById("vitOk").onclick = async e=>{ e.target.disabled=true; try{ await fn("vit_activar",{activo:!activo}); cerrarVentana(); await leerVit(); pintar(); }catch(er){ e.target.disabled=false; ventana("No se pudo", `<p>${esc(er.message)}</p>`); } };
+}
+function vitCostoVentana(id){
+  const i = (D.vit.ingresos||[]).find(x=>x.id===id); if(!i) return;
+  ventana("Corregir el costo del ingreso", `<p>${esc((D.vit.productos.find(p=>p.product_id===i.product_id)||{}).nombre||"")} · lote ${esc(i.lote||"—")} · ${+i.cantidad} u · ${new Date(i.fecha).toLocaleDateString("es-AR")}</p>
+    <p>Costo final por unidad (con IVA, lo que se pagó): <input type="number" id="vitC" value="${+i.costo_unit}" step="0.01" min="0" style="width:140px"></p>
+    <p class="tbcS">Vale para lo que se venda después. Lo ya vendido conserva el costo con que salió.</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Guardar</button></div>`, 520);
+  document.getElementById("vitOk").onclick = async e=>{ const c=+document.getElementById("vitC").value; if(!(c>0)) return; e.target.disabled=true; try{ await fn("vit_costo",{id, costo_unit:c}); cerrarVentana(); await leerVit(); pintar(); }catch(er){ e.target.disabled=false; ventana("No se pudo", `<p>${esc(er.message)}</p>`); } };
+}
+async function vitTraspasoVentana(){
+  ventana("Traspasar desde la droguería a Vit", `<div class="spin"></div><p class="cargando">Leyendo los lotes de la droguería…</p>`, 980);
+  let d; try{ d = await fn("vit_drogueria"); }catch(e){ ventana("No se pudo leer la droguería", `<p>${esc(e.message)}</p>`); return; }
+  const P = (d.productos||[]).filter(p=>(p.lotes||[]).some(l=>l.libre>0));
+  ventana("Traspasar desde la droguería a Vit", `
+    <p class="tbcS">Poné lo que contaste en la estantería de Vit, lote por lote. Sale de la droguería con un traslado interno de Odoo y entra a Vit con el costo de la derecha (el costo del lote que usa el Core para la ganancia; corregilo si hace falta). Sólo aparecen los productos publicados en ML.</p>
+    <input type="search" id="vitQ" placeholder="Buscar producto…" style="width:100%;margin-bottom:8px">
+    <div class="tw" style="max-height:52vh;overflow:auto"><table class="t"><thead><tr><th>Producto</th><th>Lote</th><th>Vence</th><th class="n">Libre</th><th class="n">A Vit</th><th class="n">Costo unitario</th></tr></thead><tbody id="vitTb">
+    ${P.map(p=>p.lotes.filter(l=>l.libre>0).map((l,k)=>`<tr data-q="${esc((p.nombre+" "+(p.codigo||"")).toLowerCase())}"><td>${k?"":`<b>${esc(p.nombre)}</b><br><small>${esc(p.codigo||"")}</small>`}</td><td>${esc(l.lote||"sin lote")}<br><small>${esc(l.ubicacion)}</small></td><td>${l.vence?l.vence.split("-").reverse().join("/"):"—"}</td><td class="n">${l.libre}</td>
+      <td class="n"><input type="number" min="0" max="${l.libre}" step="1" style="width:80px" data-p="${p.product_id}" data-l="${l.lot_id||""}" data-qid="${l.quant_id}" data-max="${l.libre}"></td>
+      <td class="n">${k?"":`<input type="number" min="0" step="0.01" style="width:110px" data-costo="${p.product_id}" value="${p.costo!=null?p.costo:""}">`}</td></tr>`).join("")).join("")}
+    </tbody></table></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitSig">Revisar y traspasar</button></div>`, 980);
+  document.getElementById("vitQ").oninput = e=>{ const q=e.target.value.trim().toLowerCase(); document.querySelectorAll("#vitTb tr").forEach(tr=>tr.style.display=!q||tr.dataset.q.includes(q)?"":"none"); };
+  document.getElementById("vitSig").onclick = ()=>{
+    const costos = {}; document.querySelectorAll("[data-costo]").forEach(i=>costos[i.dataset.costo]=+i.value);
+    const lineas = [], malos = [];
+    document.querySelectorAll("#vitTb input[data-p]").forEach(i=>{ const q=+i.value; if(!(q>0)) return; if(q>+i.dataset.max){ malos.push("más que lo libre"); return; } lineas.push({product_id:+i.dataset.p, lot_id:i.dataset.l?+i.dataset.l:null, quant_id:+i.dataset.qid, cantidad:q, costo_unit:costos[i.dataset.p]}); });
+    if(malos.length){ alertaVit("Hay cantidades mayores que lo libre en la droguería."); return; }
+    if(!lineas.length){ alertaVit("No cargaste ninguna cantidad."); return; }
+    if(lineas.some(l=>!(l.costo_unit>0))){ alertaVit("Falta el costo de algún producto."); return; }
+    const nomP = {}; for(const p of P) nomP[p.product_id]=p.nombre;
+    const tot = lineas.reduce((a,l)=>a+l.cantidad*l.costo_unit,0);
+    ventana("Confirmar el traspaso", `<p>Se hace <b>un traslado interno en Odoo</b> de la droguería a Depósito Vit con estos renglones:</p>
+      <div class="tw"><table class="t"><thead><tr><th>Producto</th><th>Lote</th><th class="n">Cantidad</th><th class="n">Costo unit.</th></tr></thead><tbody>${lineas.map(l=>`<tr><td>${esc(nomP[l.product_id])}</td><td>${esc((P.find(p=>p.product_id===l.product_id).lotes.find(x=>x.quant_id===l.quant_id)||{}).lote||"—")}</td><td class="n">${l.cantidad}</td><td class="n">${money(l.costo_unit)}</td></tr>`).join("")}</tbody></table></div>
+      <p>Valor que entra a Vit: <b>${money(tot)}</b>. El stock de la droguería baja en lo mismo.</p>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Traspasar</button></div>`, 700);
+    document.getElementById("vitOk").onclick = async e=>{ e.target.disabled=true; e.target.textContent="Traspasando…"; try{ const r=await fn("vit_traspaso",{lineas}); ventana("Traspaso hecho", `<p>✔ En Odoo: <b>${esc(r.odoo_ref)}</b> · ${r.renglones} renglón${r.renglones===1?"":"es"} con su costo en Vit.</p>`); await leerVit(); pintar(); }catch(er){ e.target.disabled=false; e.target.textContent="Traspasar"; ventana("No se pudo traspasar", `<p>${esc(er.message)}</p>`); } };
+  };
+}
+function vitDevolverVentana(){
+  const P = (D.vit.productos||[]).filter(p=>+p.stock_vit>0);
+  if(!P.length){ ventana("Devolver a la droguería", "<p>No hay nada en Vit.</p>"); return; }
+  ventana("Devolver de Vit a la droguería", `<p class="tbcS">Para corregir algo que se pasó de más. Vuelve con un traslado interno de Odoo y descuenta las capas de costo de Vit más viejas.</p>
+    <div class="tw" style="max-height:52vh;overflow:auto"><table class="t"><thead><tr><th>Producto</th><th>Lote</th><th class="n">En Vit</th><th class="n">Devolver</th></tr></thead><tbody>
+    ${P.map(p=>(p.lotes||[]).map((l,k)=>`<tr><td>${k?"":esc(p.nombre)}</td><td>${esc(l.lote||"sin lote")}</td><td class="n">${+l.q}</td><td class="n"><input type="number" min="0" max="${+l.q}" step="1" style="width:80px" data-p="${p.product_id}" data-lot="${l.lot_id||""}" data-max="${+l.q}"></td></tr>`).join("")).join("")}
+    </tbody></table></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Devolver</button></div>`, 760);
+  document.getElementById("vitOk").onclick = async e=>{
+    const lineas=[]; let mal=false;
+    document.querySelectorAll(".ovc input[data-p]").forEach(i=>{ const q=+i.value; if(!(q>0)) return; if(q>+i.dataset.max) mal=true; lineas.push({product_id:+i.dataset.p, lot_id:i.dataset.lot?+i.dataset.lot:null, cantidad:q}); });
+    if(mal || !lineas.length) return;
+    e.target.disabled=true;
+    try{
+      const r = await fn("vit_devolver",{lineas});
+      ventana("Devolución hecha", `<p>✔ En Odoo: <b>${esc(r.odoo_ref)}</b>.</p>`); await leerVit(); pintar();
+    }catch(er){ e.target.disabled=false; ventana("No se pudo devolver", `<p>${esc(er.message)}</p>`); }
+  };
+}
+function alertaVit(t){ const o=document.querySelector(".ovc"); if(!o) return; let a=o.querySelector(".vitAl"); if(!a){ a=document.createElement("p"); a.className="vitAl neg"; o.appendChild(a); } a.textContent=t; }
 
 /* ---------- utilidades ---------- */
 function ventana(titulo, html, ancho){
