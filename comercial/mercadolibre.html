@@ -1528,6 +1528,13 @@ function precioPara(x, costo, mPct){
 }
 /* ¿El precio cayó justo después de un corte (cargo fijo o envío gratis), donde se gana MENOS que
    un poco más abajo? Devuelve el precio de abajo que deja más plata. */
+/* El precio más bajo que deja al menos esa plata por venta (Premium = misma plata que la Clásica, 15/12; igual que motor.ts). */
+function precioParaGan(x, costo, gan){
+  if(costo==null) return null;
+  const hasta = Math.max(400000, costo*6);
+  for(let p=500; p<hasta; p += p<50000 ? 10 : p<200000 ? 50 : 100) if((margenA(p,x,costo).gan ?? -1e12) >= gan) return p;
+  return null;
+}
 function zonaMuerta(p, x, costo){
   if(costo==null || !p) return null;
   const P = paramsCuenta(), g = margenA(p,x,costo).gan;
@@ -1560,7 +1567,11 @@ function calcComp(x){
   // en el catálogo gana OTRA publicación nuestra (Clásica y Premium del mismo producto): no se compite contra ella
   const ganaPropia = !!x.ganador_item && x.ganador_item!==x.item_id && (D.comp?.filas||[]).some(f=>f.item_id===x.ganador_item);
   const A = p => margenA(p, x, costo);
-  const hoy = A(venta), alG = ganar!=null ? A(ganar) : null;
+  // promo compartida en curso (15/12): lo que pone ML también es plata nuestra (igual que motor.ts: cambiar en los dos lados)
+  const enComp = (x.promos||[]).find(pp=>["SMART","SMART_LIGHTNING","DEAL"].includes(pp.tipo) && pp.estado==="started" && +pp.meli_pct>0 && +pp.precio>0);
+  const mlHoy = enComp ? Math.max(0, ((+enComp.original||lista) - +enComp.precio) * (+enComp.meli_pct/(+enComp.meli_pct + (+enComp.vendedor_pct||0)))) : 0;
+  const ventaEf = venta + mlHoy;
+  const hoy = A(ventaEf), alG = ganar!=null ? A(ganar) : null;
   const gHoy = hoy.gan, gGanar = alG ? alG.gan : null;
   const mHoy = hoy.m, mGanar = alG ? alG.m : null;
   const min = RG.min/100;
@@ -1569,6 +1580,16 @@ function calcComp(x){
   const sinDesc = !(x.promos||[]).some(pp=>pp.estado==="started" && pp.tipo!=="SELLER_COUPON_CAMPAIGN" && +pp.precio>0);
   let pBase = pMin!=null && sinDesc ? Math.ceil(pMin/0.98/10)*10 : pMin;
   if(pBase!=null && pMin!=null && pBase!==pMin){ const zB = zonaMuerta(pBase, x, costo); if(zB && zB.mejor >= pMin) pBase = zB.mejor; }
+  // Premium con cuotas = misma plata por venta que la Clásica del mismo producto y factor, si la Clásica deja el mínimo
+  // y marca el precio (gana ella o gana esta Premium). 15/12, igual que motor.ts: cambiar en los dos lados.
+  let pIgual = null, gemela = null, gGemela = null;
+  if(x.tipo==="gold_pro" && costo!=null && c.pr){
+    const tw = (D.comp?.filas||[]).find(f=>{ if(f.item_id===x.item_id || f.tipo!=="gold_special" || !(f.estado==="winning" || f.ganador_item===x.item_id)) return false; const cf = costoItem(f.item_id, new Date().toISOString()); return cf.pr && cf.pr.id===c.pr.id && (+cf.factor||1)===(+c.factor||1); });
+    const vC = tw ? (+tw.precio_venta || +tw.precio || 0) : 0, gC = tw && vC>0 ? margenA(vC, tw, costo).gan : null;
+    if(tw && gC!=null && gC/vC*100 >= RG.min-0.05){ pIgual = precioParaGan(x, costo, gC); gemela = tw.item_id; gGemela = gC; }
+  }
+  const porGemela = pIgual!=null && pBase!=null && pIgual > pBase;
+  if(porGemela) pBase = pIgual;
   // el tope de descuento se sigue midiendo contra el precio de la publicación (igual que motor.ts)
   const listaML = +x.precio || venta;
   const pTope = RG.tope!=null && listaML ? listaML*(1-RG.tope/100) : null;
@@ -1583,7 +1604,7 @@ function calcComp(x){
     const ratio = (+p.meli_pct)/((+p.meli_pct)+(+p.vendedor_pct||0)), orig = +p.original || lista;
     const ml = (orig - pc)*ratio, efectivo = pc + ml, g = A(efectivo).gan;
     // el tope se mide sobre lo que pone EyG: lo que pone ML no es plata nuestra
-    if(g!=null && !pasaTope(efectivo) && (!promo || g > promo.g)) promo = { p, comprador: pc, ml, efectivo, g, m: g/efectivo };
+    if(g!=null && (!promo || g > promo.g)) promo = { p, comprador: pc, ml, efectivo, g, m: g/efectivo };
   }
   let rec, cls, orden;
   if(x.estado==="error"){ rec="ML no respondió en esta foto"; cls="neu"; orden=9; }
@@ -1594,7 +1615,6 @@ function calcComp(x){
   else if(ganar==null){ rec="ML no da precio para ganar"; cls="neu"; orden=8; }
   else if((x.motivo||[]).includes("no_improvement_price") && ganar>=venta){ rec="Bajar el precio no alcanza: ML no la pone primera por precio"; cls="neu"; orden=5; }
   else if(promo && promo.m>=min && promo.g > gGanar){ rec=`Entrar en «${promo.p.nombre||promo.p.tipo}»: el comprador paga ${money(promo.comprador)}, ML pone ${money(promo.ml)} · margen ${pctTxt(promo.g,promo.efectivo)}`; cls="ok"; orden=1; }
-  else if(gGanar>=0 && pasaTope(ganar)){ rec=`Se gana a ${money(ganar)}, pero es ${pctN(descGanar*100)} de descuento sobre la lista (tope ${pctN(RG.tope)}): a decidir`; cls="warn"; orden=2; }
   else if(mGanar>=min){ rec=`Bajar a ${money(ganar)} · margen ${pctTxt(gGanar,ganar)}`; cls="ok"; orden=1; }
   else if(gGanar>=0){ rec=`Se gana a ${money(ganar)} pero con margen ${pctTxt(gGanar,ganar)} (mínimo ${pctN(RG.min)}): a decidir`; cls="warn"; orden=2; }
   else { const envDia = (x.ganador_tiene||[]).includes("same_day_shipping") && (x.nos_faltan||[]).includes("same_day_shipping");
@@ -1603,22 +1623,26 @@ function calcComp(x){
   const h = (D.comp.hist||{})[x.item_id]||[], h0 = h[0];
   const cambio = h0 && (h0.estado!==x.estado || (h0.precio_ganar && ganar && Math.abs(ganar/h0.precio_ganar-1)>=0.03)) ? h0 : null;
   const zm = zonaMuerta(venta, x, costo);
-  return { x, c, RG, costo, venta, lista, ganar, ganaPropia, hoy, alG, gHoy, mHoy, gGanar, mGanar, min, pMin, pBase, pObj, pTope, piso, descGanar, promo, rec, cls, orden, cambio, zm };
+  return { x, c, RG, costo, venta, lista, ganar, ganaPropia, hoy, alG, gHoy, mHoy, gGanar, mGanar, min, pMin, pBase, pObj, pTope, piso, descGanar, promo, rec, cls, orden, cambio, zm, enComp, mlHoy, ventaEf, pIgual, gemela, gGemela, porGemela };
 }
 /* Qué haría el motor con cada publicación (fase 0: sólo lo dice). */
 function accionMotor(r){
-  const x=r.x, RG=r.RG, v=r.venta, pMin=r.pMin, pObj=r.pObj, pBase=r.pBase, baseTxt = r.pBase!==r.pMin ? " (piso + 2 % para que entre el descuento propio)" : "";
+  const x=r.x, RG=r.RG, v=r.ventaEf, pMin=r.pMin, pObj=r.pObj, pBase=r.pBase, baseTxt = r.porGemela ? ` (misma plata por venta que la Clásica ${r.gemela}: ${money(r.gGemela)})` : r.pBase!==r.pMin ? " (piso + 2 % para que entre el descuento propio)" : "";
   const envDia = (x.ganador_tiene||[]).includes("same_day_shipping") && (x.nos_faltan||[]).includes("same_day_shipping");
   const zmTxt = r.zm ? ` · ojo: a ${money(r.zm.mejor)} deja más (está pasando el corte de ${money(r.zm.corte)})` : "";
   if(x.estado==="error") return { k:"nada", cls:"neu", t:"ML no respondió en esta foto" };
   if(r.costo==null) return { k:"costo", cls:"warn", t:"Falta el costo: vinculá la publicación con Odoo" };
   if(r.c.revisar) return { k:"costo", cls:"warn", t:`Revisar el costo: ¿factor ${r.c.sug}?` };
   if(pMin==null) return { k:"nada", cls:"bad", t:"Ningún precio deja el margen mínimo" };
-  const pisoReal = Math.max(pBase, r.pTope||0);
+  // sin tope como piso (15/12): el único piso es el margen. Igual que motor.ts
+  const pisoReal = pBase;
   if(x.estado==="winning"){
+    if(r.enComp && (r.hoy.m ?? -9)*100 >= RG.min-0.05) return { k:"mantener", cls:"ok", t:`En «${r.enComp.nombre||r.enComp.tipo}»: el comprador paga ${money(r.venta)}, ML pone ${money(r.mlHoy)} · margen ${pctTxt(r.gHoy,v)}; no se toca` };
     if(v < pBase-0.5) return { k:"subir", cls:"warn", p:pBase, t:`Gana pero deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
     // liquidación: el objetivo es vaciar el stock, no tantear subas
     if(RG.rol==="liquidar") return { k:"mantener", cls:"ok", t:`Liquidación: ganando con ${pctTxt(r.gHoy,v)} sobre el costo del lote; no subir${zmTxt}` };
+    // sin ventas todavía (15/12): no se tantea para arriba. Igual que motor.ts
+    if(!(+x.vendidas>0)) return { k:"mantener", cls:"ok", t:`Ganando con ${pctTxt(r.gHoy,v)} y todavía sin ventas: no se tantea hasta que venda${zmTxt}` };
     const s = subaTanteo(v, x, r.costo);
     return s ? { k:"tantear", cls:"ok", p:s, t:`Ganando con ${pctTxt(r.gHoy,v)}: probar ${money(s)} (+1 %) y volver si deja de ganar${zmTxt}` }
              : { k:"mantener", cls:"ok", t:`Ganando con ${pctTxt(r.gHoy,v)}, justo antes de un corte: no subir${zmTxt}` };
@@ -1634,6 +1658,7 @@ function accionMotor(r){
       return { k:"bajar", cls:"ok", p:r.ganar, t:`Bajar a ${money(r.ganar)} para ganar · margen ${pctTxt(r.gGanar,r.ganar)}` };
     if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Hoy deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${r.ganar!=null?" (para ganar piden "+money(r.ganar)+", no conviene)":""}${zmTxt}` };
     if(r.zm) return { k:"bajar", cls:"warn", p:r.zm.mejor, t:`Bajar a ${money(r.zm.mejor)}: deja más plata que el precio de hoy (corte de ${money(r.zm.corte)})` };
+    if(!(+x.vendidas>0) && v > pisoReal*1.1) return { k:"bajar", cls:"warn", p:pisoReal, t:`Publicación sin ventas: para ganar piden ${r.ganar!=null?money(r.ganar):"—"}, debajo del piso; bajar al piso ${money(pisoReal)} (lo más cerca de ganar)` };
     return { k:"mantener", cls:"neu", t:`Mantener: para ganar piden ${r.ganar!=null?money(r.ganar)+" ("+pctTxt(r.gGanar,r.ganar)+")":"—"}, debajo del piso ${money(pisoReal)}${envDia?" · el que gana tiene envío en el día":""}` };
   }
   if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
