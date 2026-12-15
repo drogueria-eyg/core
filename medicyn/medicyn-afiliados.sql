@@ -18,7 +18,8 @@ $$;
 
 create or replace function public.medicyn__usuario() returns text
 language sql stable as $$
-  select coalesce(nullif(auth.jwt() ->> 'email', ''), session_user::text)
+  -- Medy (WhatsApp) entra con la clave de servicio y deja el nombre de quien confirma en medicyn.usuario.
+  select coalesce(nullif(auth.jwt() ->> 'email', ''), nullif(current_setting('medicyn.usuario', true), ''), session_user::text)
 $$;
 
 -- ---------------------------------------------------------------------
