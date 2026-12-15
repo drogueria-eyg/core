@@ -403,12 +403,12 @@ window.EYG = (function(){
     return true;
   }
 
-  /* El equipo de Medycin (rol "medycin") sólo usa la gestión de afiliados, que tiene su
+  /* El equipo de Medycin (rol "medycin") sólo usa su sección (tablero y gestión de afiliados), que tiene su
      propia pantalla y su propio ingreso con la marca de Medycin. Si cae en cualquier otra
-     página del Core, va a la suya: nunca ve el resto del sistema. */
+     página del Core, va al tablero: nunca ve el resto del sistema. */
   function medycinLock(p){
     if(!p || p.rol!=="medycin") return false;
-    location.replace(abs("medicyn/afiliados.html"));
+    location.replace(abs("medicyn/tablero.html"));
     return true;
   }
 
@@ -655,6 +655,11 @@ window.EYG = (function(){
        la marca es "IPAM Salud - Medycin". Todo lo de esta cartera vive en su área y no en
        Comercial, porque se le va a ofrecer a Medycin como módulo con su propia dirección.
        La clave "medicyn" se mantiene: la usan los permisos por persona. */
+    /* Tablero: quién está conectado y qué hace, afiliados nuevos, recetas que llegaron o esperan
+       revisión, vencimientos y las charlas con Medy en vivo (medicyn-tablero.sql). */
+    {key:"medycin_tablero", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📊", titulo:"Tablero de Medycin",
+      desc:"Lo que pasa en la sección de un vistazo: quién está conectado y qué hace, afiliados nuevos, recetas que llegaron o esperan revisión, vencimientos y las charlas de los afiliados con Medy en vivo.",
+      roles:["direccion","medycin"], ready:true, path:()=>"medicyn/tablero.html"},
     {key:"medicyn", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📋", titulo:"Crónicos · Anexo II C",
       desc:"Los afiliados crónicos de IPAM Salud que atiende Medycin: qué toma cada uno, con qué cobertura y hasta cuándo, si lo tenemos y, si falta, sus reemplazos exactos (misma droga y concentración, otro laboratorio). Incluye el abastecimiento.",
       roles:["direccion"], ready:true, path:()=>"medicyn/index.html"},

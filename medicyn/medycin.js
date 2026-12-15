@@ -4,15 +4,20 @@
    assets/core.js (EYG) y medycin.css.
 
    MEDYCIN.encabezado(perfil, activa) → HTML del encabezado.
-     activa: "afiliados" | "cronicos" | "portal".
+     activa: "tablero" | "afiliados" | "cronicos" | "portal".
+     También empieza a registrar el uso (medicyn_actividad_registrar): un "ingreso"
+     cuando alguien vuelve después de 30 minutos sin usar el módulo, la pantalla
+     que abre y, cada minuto mientras la tiene a la vista, que sigue conectado.
+   MEDYCIN.ficha(nro): la pantalla avisa qué ficha está mirando (null al salir de ella).
    MEDYCIN.antesDeSalir: función opcional de la pantalla; si devuelve false, no
      se sale (por ejemplo, cuando hay cambios sin guardar).
 
-   Quién ve qué en el menú: el equipo de Medycin (rol "medycin") sólo tiene la
-   gestión de afiliados, así que no ve menú. Administración y Dirección ven las
-   tres pantallas y un enlace para volver al panel del Core. */
+   Quién ve qué en el menú: el equipo de Medycin (rol "medycin") ve el tablero y
+   la gestión de afiliados. Administración y Dirección ven todas las pantallas y
+   un enlace para volver al panel del Core. */
 window.MEDYCIN = (function(){
   const PANTALLAS = [
+    {k: "tablero", t: "Tablero", href: "tablero.html", roles: ["admin", "direccion", "medycin"]},
     {k: "afiliados", t: "Afiliados", href: "afiliados.html", roles: ["admin", "direccion", "medycin"]},
     {k: "cronicos", t: "Crónicos · Anexo II C", href: "index.html", roles: ["admin", "direccion"]},
     {k: "portal", t: "Portal del afiliado", href: "portal.html", roles: ["admin", "direccion"]},
@@ -21,6 +26,7 @@ window.MEDYCIN = (function(){
   const staff = p => !!p && (p.rol === "admin" || p.rol === "direccion");
 
   function encabezado(perfil, activa){
+    if (perfil) setTimeout(() => empezar(activa), 0);
     const vis = perfil ? PANTALLAS.filter(x => x.roles.includes(perfil.rol) || staff(perfil)) : [];
     const nav = vis.length > 1
       ? `<nav class="mx-nav">${vis.map(x => `<a href="${x.href}" class="${x.k === activa ? "on" : ""}">${esc(x.t)}</a>`).join("")}</nav>` : "";
@@ -34,11 +40,35 @@ window.MEDYCIN = (function(){
       ${nav}${der}</div></header>`;
   }
 
+  /* ---------- registro de uso ---------- */
+  const ACT = {pantalla: null, nro: null, iniciado: false, cola: Promise.resolve()};
+  function registrar(tipo){
+    try { localStorage.setItem("mx-ult", String(Date.now())); } catch (e) {}
+    const args = {p_tipo: tipo, p_pantalla: ACT.pantalla, p_nro: ACT.nro};
+    // De a uno y en orden; si falla, no molesta a la pantalla.
+    ACT.cola = ACT.cola.then(() => EYG.supa().rpc("medicyn_actividad_registrar", args)).then(() => {}, () => {});
+  }
+  function empezar(pantalla){
+    if (ACT.iniciado) return;
+    ACT.iniciado = true; ACT.pantalla = pantalla;
+    const ult = +localStorage.getItem("mx-ult") || 0;
+    if (Date.now() - ult > 30 * 60e3) registrar("ingreso");
+    registrar("pantalla");
+    setInterval(() => { if (document.visibilityState === "visible") registrar("latido"); }, 60e3);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") registrar("latido"); });
+  }
+  function ficha(nro){
+    nro = nro ? String(nro) : null;
+    if (nro === ACT.nro) return;
+    ACT.nro = nro;
+    if (ACT.iniciado) registrar(nro ? "ficha" : "latido");
+  }
+
   async function salir(){
     if (typeof MEDYCIN.antesDeSalir === "function" && MEDYCIN.antesDeSalir() === false) return;
     try { await EYG.supa().auth.signOut(); } catch (e) {}
     location.replace("ingreso.html");
   }
 
-  return {encabezado, salir, antesDeSalir: null};
+  return {encabezado, salir, ficha, antesDeSalir: null};
 })();
