@@ -403,6 +403,15 @@ window.EYG = (function(){
     return true;
   }
 
+  /* El equipo de Medycin (rol "medycin") sólo usa la gestión de afiliados, que tiene su
+     propia pantalla y su propio ingreso con la marca de Medycin. Si cae en cualquier otra
+     página del Core, va a la suya: nunca ve el resto del sistema. */
+  function medycinLock(p){
+    if(!p || p.rol!=="medycin") return false;
+    location.replace(abs("medicyn/afiliados.html"));
+    return true;
+  }
+
   /* Portón: requireAuth(rolesPermitidos, cb). [] = cualquier logueado. admin/direccion pueden todo. */
   async function requireAuth(roles, cb){
     document.body.innerHTML = '<div class="gate"><div class="spinner"></div><div>Verificando acceso…</div></div>';
@@ -412,6 +421,7 @@ window.EYG = (function(){
     if(_sesionVencida){ showLogin(); return; }          // credencial muerta: a ingresar de nuevo
     if(!p || !p.activo){ gateMsg("🔒","Sin acceso", accesoMsg(p,s), false); return; }
     if(comercialLock(p)) return;   // comercial fuera de su panel → a su panel
+    if(medycinLock(p)) return;     // equipo de Medycin → a su gestión de afiliados
     /* Permisos por persona, igual que en guard(): una concesión (modulos_extra)
        habilita el módulo aunque no sea del rol, y una quita lo bloquea aunque el
        rol lo traiga. Sin esto, habilitarle un módulo a alguien desde "Usuarios y
@@ -435,6 +445,7 @@ window.EYG = (function(){
     if(_sesionVencida){ showLogin(); return new Promise(()=>{}); }   // credencial muerta: a ingresar de nuevo
     if(!p || !p.activo){ gateMsg("🔒","Sin acceso", accesoMsg(p,s), false); return new Promise(()=>{}); }
     if(comercialLock(p)) return new Promise(()=>{});   // comercial fuera de su panel → a su panel
+    if(medycinLock(p)) return new Promise(()=>{});     // equipo de Medycin → a su gestión de afiliados
     /* Permisos por persona: resolvemos el módulo actual por el archivo (mismo
        criterio que el menú). Una concesión (extra) habilita incluso un módulo
        EN PRUEBAS; una quita lo bloquea. Los supers no se ven afectados. */
@@ -650,9 +661,13 @@ window.EYG = (function(){
     {key:"medycin_portal", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📱", titulo:"Portal del afiliado",
       desc:"Lo que ve el afiliado con su número: su medicación, la cobertura, hasta cuándo está autorizada y cuánto paga. Hoy en simulación: sólo personal autorizado.",
       roles:["direccion"], ready:true, path:()=>"medicyn/portal.html"},
+    /* Gestión de afiliados: la ficha completa de cada afiliado (documento, afiliación, contacto,
+       domicilio de entrega, responsable, médico) con historial de cambios. Tiene su propio
+       ingreso con la marca de Medycin (medicyn/ingreso.html) y la usa el equipo de Medycin con
+       el rol "medycin", que no ve nada más del Core. Datos: medicyn_afiliado (medicyn-afiliados.sql). */
     {key:"medycin_afiliados", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"🗂️", titulo:"Gestión de afiliados",
-      desc:"Para el equipo de Medycin: alta, modificación y baja de afiliados, tratamientos crónicos con su receta, autorización del auditor y aviso de vencimientos. En propuesta.",
-      roles:["direccion"], ready:false, path:()=>"medicyn/index.html"},
+      desc:"Para el equipo de Medycin: alta y modificación de afiliados con todos sus datos (documento, afiliación, contacto, domicilio de entrega, responsable y médico), su medicación y el historial de cambios.",
+      roles:["direccion","medycin"], ready:true, path:()=>"medicyn/afiliados.html"},
     {key:"medycin_medy", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"💬", titulo:"Asistente Medy (WhatsApp)",
       desc:"Las charlas de los afiliados con Medy y los pedidos que tomó para resolver. Hoy se consulta desde WhatsApp, en modo interno.",
       roles:["direccion"], ready:false, path:()=>"medicyn/index.html"},
