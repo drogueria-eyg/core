@@ -583,6 +583,7 @@ window.EYG = (function(){
     {key:"finanzas",  nom:"Administración y Finanzas"},
     {key:"precios",   nom:"Precios y Rentabilidad"},
     {key:"portal",    nom:"Portal web"},
+    {key:"medycin",   nom:"IPAM Salud - Medycin"},
     {key:"manuales",  nom:"Manuales y Capacitación"},
     {key:"direccion", nom:"Dirección"},
     {key:"admin",     nom:"Sistema"},
@@ -633,15 +634,28 @@ window.EYG = (function(){
     {key:"plataformas", dept:"comercial", cat:"Comercial", ico:"🏥", titulo:"Plataformas",
       desc:"Cómo nos va en los portales donde los hospitales piden cotización: cuánto cotizamos, cuánto ganamos, a quién y en qué productos.",
       roles:["lider"], ready:true, path:()=>"comercial/plataformas.html"},
-    /* Medycin: los afiliados crónicos de IPAM (Anexo II C) que EyG va a abastecer.
+    /* Medycin: los afiliados crónicos de IPAM Salud (Anexo II C) que EyG va a abastecer.
        Qué toma cada uno, con qué cobertura (100% o 40%, la escrita a mano en el
        Anexo), si lo tenemos y, si falta, sus reemplazos EXACTOS: misma droga y
        misma concentración, otro laboratorio (cruce con el vademécum ANMAT).
        Son datos de salud: viven en Supabase (medicyn_*), protegidos por rol con
        medicyn_puede(); nunca en el repo. Por ahora sólo admin y dirección. */
-    {key:"medicyn", dept:"comercial", cat:"Comercial", ico:"📋", titulo:"Medycin · Crónicos IPAM",
-      desc:"Los afiliados crónicos de IPAM que atiende Medycin: qué toma cada uno, con qué cobertura, si lo tenemos y, si falta, sus reemplazos exactos (misma droga y concentración, otro laboratorio).",
+    /* Sección propia (15/12/2026): IPAM Salud le pasó su cartera de afiliados a Medycin y
+       la marca es "IPAM Salud - Medycin". Todo lo de esta cartera vive en su área y no en
+       Comercial, porque se le va a ofrecer a Medycin como módulo con su propia dirección.
+       La clave "medicyn" se mantiene: la usan los permisos por persona. */
+    {key:"medicyn", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📋", titulo:"Crónicos · Anexo II C",
+      desc:"Los afiliados crónicos de IPAM Salud que atiende Medycin: qué toma cada uno, con qué cobertura y hasta cuándo, si lo tenemos y, si falta, sus reemplazos exactos (misma droga y concentración, otro laboratorio). Incluye el abastecimiento.",
       roles:["direccion"], ready:true, path:()=>"medicyn/index.html"},
+    {key:"medycin_portal", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📱", titulo:"Portal del afiliado",
+      desc:"Lo que ve el afiliado con su número: su medicación, la cobertura, hasta cuándo está autorizada y cuánto paga. Hoy en simulación: sólo personal autorizado.",
+      roles:["direccion"], ready:true, path:()=>"medicyn/portal.html"},
+    {key:"medycin_afiliados", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"🗂️", titulo:"Gestión de afiliados",
+      desc:"Para el equipo de Medycin: alta, modificación y baja de afiliados, tratamientos crónicos con su receta, autorización del auditor y aviso de vencimientos. En propuesta.",
+      roles:["direccion"], ready:false, path:()=>"medicyn/index.html"},
+    {key:"medycin_medy", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"💬", titulo:"Asistente Medy (WhatsApp)",
+      desc:"Las charlas de los afiliados con Medy y los pedidos que tomó para resolver. Hoy se consulta desde WhatsApp, en modo interno.",
+      roles:["direccion"], ready:false, path:()=>"medicyn/index.html"},
     /* Mercado Libre: la cuenta de ML de EyG (BG20241203094615) al centavo — cada venta con lo
        que descontó ML, cada publicación con su costo del MOTOR DE PRECIOS y su ganancia. Los datos
        vienen de Vendra (donde está conectada la cuenta) por la función ml-vendra; el vínculo
