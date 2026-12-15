@@ -26,7 +26,7 @@ create table if not exists public.medicyn_receta (
   id                  bigserial primary key,
   nro_afiliado        text,                       -- null mientras no se confirma (p. ej. en un alta)
   estado              text not null default 'leida' check (estado in ('leida', 'confirmada')),
-  archivo             text not null,              -- ruta dentro del depósito medicyn-recetas
+  archivo             text,                       -- ruta dentro del depósito medicyn-recetas (null si se cargó a mano)
   archivo_nombre      text,
   archivo_tipo        text,
   archivo_bytes       int,
@@ -74,7 +74,9 @@ revoke insert, update, delete on public.medicyn_receta from authenticated;
 -- Sin fecha de vigencia escrita, vale 30 días corridos desde el inicio de
 -- vigencia (o desde la fecha de la receta): Decreto 98/2023, art. 1.3.
 -- ---------------------------------------------------------------------
-create or replace function public.medicyn_receta_confirmar(p_id bigint, p_nro text, p jsonb) returns jsonb
+-- La validación y el guardado son uno solo para confirmar una receta leída,
+-- cargar una a mano y corregir una ya guardada.
+create or replace function public.medicyn__receta_aplicar(p_id bigint, p_nro text, p jsonb, p_accion text) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   r public.medicyn_receta;
@@ -85,11 +87,8 @@ declare
   v_meds jsonb;
   f_date constant text := '^\d{4}-\d{2}-\d{2}$';
 begin
-  -- La clave de servicio la usa sólo Medy, a través de medicyn_receta_wsp_guardar().
-  if not (public.medicyn_afiliados_puede() or auth.role() = 'service_role') then raise exception 'Sin permiso para cargar recetas'; end if;
   select * into r from public.medicyn_receta where id = p_id for update;
   if not found then raise exception 'La receta ya no existe (¿se descartó?)'; end if;
-  if r.estado <> 'leida' then raise exception 'Esa receta ya estaba confirmada'; end if;
   if not exists (select 1 from public.medicyn_afiliado where nro_afiliado = p_nro) then
     raise exception 'No existe el afiliado N° %', p_nro;
   end if;
@@ -138,19 +137,84 @@ begin
     diagnostico         = nullif(btrim(p ->> 'diagnostico'), ''),
     medicamentos        = v_meds,
     observacion         = nullif(btrim(p ->> 'observacion'), ''),
-    confirmada_por      = public.medicyn__usuario(),
-    confirmada_en       = now()
+    confirmada_por      = case when r.estado = 'confirmada' then r.confirmada_por else public.medicyn__usuario() end,
+    confirmada_en       = case when r.estado = 'confirmada' then r.confirmada_en else now() end
   where id = p_id;
 
   insert into public.medicyn_afiliado_log (nro_afiliado, accion, cambios, usuario)
-  values (p_nro, 'receta', jsonb_build_object('receta', p_id, 'fecha', v_fecha,
+  values (p_nro, p_accion, jsonb_build_object('receta', p_id, 'fecha', v_fecha,
           'medicamentos', jsonb_array_length(v_meds)), public.medicyn__usuario());
+  if p_accion = 'receta_editada' and r.nro_afiliado is distinct from p_nro then
+    insert into public.medicyn_afiliado_log (nro_afiliado, accion, cambios, usuario)
+    values (r.nro_afiliado, 'receta_movida', jsonb_build_object('receta', p_id, 'fecha', v_fecha, 'a', p_nro), public.medicyn__usuario());
+  end if;
 
   return jsonb_build_object('id', p_id, 'nro', p_nro, 'vigencia_hasta', v_hasta);
 end $$;
+revoke all on function public.medicyn__receta_aplicar(bigint, text, jsonb, text) from public, anon, authenticated;
 
+-- Confirmar una receta leída (de un archivo).
+create or replace function public.medicyn_receta_confirmar(p_id bigint, p_nro text, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_estado text;
+begin
+  -- La clave de servicio la usa sólo Medy, a través de medicyn_receta_wsp_guardar().
+  if not (public.medicyn_afiliados_puede() or auth.role() = 'service_role') then raise exception 'Sin permiso para cargar recetas'; end if;
+  select estado into v_estado from public.medicyn_receta where id = p_id;
+  if not found then raise exception 'La receta ya no existe (¿se descartó?)'; end if;
+  if v_estado <> 'leida' then raise exception 'Esa receta ya estaba confirmada'; end if;
+  return public.medicyn__receta_aplicar(p_id, p_nro, p, 'receta');
+end $$;
 revoke all on function public.medicyn_receta_confirmar(bigint, text, jsonb) from public, anon;
 grant execute on function public.medicyn_receta_confirmar(bigint, text, jsonb) to authenticated, service_role;
+
+-- Cargar una receta a mano, sin archivo (receta en papel que no se escaneó, o datos dictados).
+alter table public.medicyn_receta alter column archivo drop not null;
+create or replace function public.medicyn_receta_nueva(p_nro text, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_id bigint;
+begin
+  if not public.medicyn_afiliados_puede() then raise exception 'Sin permiso para cargar recetas'; end if;
+  insert into public.medicyn_receta (estado, archivo, origen, cargada_por, lectura)
+  values ('leida', null, 'core', public.medicyn__usuario(), jsonb_build_object('manual', true))
+  returning id into v_id;
+  return public.medicyn__receta_aplicar(v_id, p_nro, p, 'receta');
+end $$;
+revoke all on function public.medicyn_receta_nueva(text, jsonb) from public, anon;
+grant execute on function public.medicyn_receta_nueva(text, jsonb) to authenticated;
+
+-- Corregir una receta ya guardada (también se puede pasar a otro afiliado).
+create or replace function public.medicyn_receta_editar(p_id bigint, p_nro text, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_estado text;
+begin
+  if not public.medicyn_afiliados_puede() then raise exception 'Sin permiso para cargar recetas'; end if;
+  select estado into v_estado from public.medicyn_receta where id = p_id;
+  if not found then raise exception 'La receta ya no existe'; end if;
+  if v_estado <> 'confirmada' then raise exception 'Esa receta todavía no se guardó'; end if;
+  return public.medicyn__receta_aplicar(p_id, p_nro, p, 'receta_editada');
+end $$;
+revoke all on function public.medicyn_receta_editar(bigint, text, jsonb) from public, anon;
+grant execute on function public.medicyn_receta_editar(bigint, text, jsonb) to authenticated;
+
+-- Eliminar una receta guardada: lo hace la función medicyn-receta (borra también
+-- el archivo, que sólo ella puede tocar). Devuelve la ruta del archivo.
+create or replace function public.medicyn_receta_eliminar_srv(p_id bigint, p_usuario text) returns text
+language plpgsql security definer set search_path = public as $$
+declare r public.medicyn_receta;
+begin
+  perform set_config('medicyn.usuario', p_usuario, true);
+  delete from public.medicyn_receta where id = p_id returning * into r;
+  if not found then raise exception 'La receta ya no existe'; end if;
+  if r.nro_afiliado is not null then
+    insert into public.medicyn_afiliado_log (nro_afiliado, accion, cambios, usuario)
+    values (r.nro_afiliado, 'receta_eliminada', jsonb_build_object('receta', p_id, 'fecha', r.fecha_receta,
+            'medicamentos', jsonb_array_length(r.medicamentos)), public.medicyn__usuario());
+  end if;
+  return r.archivo;
+end $$;
+revoke all on function public.medicyn_receta_eliminar_srv(bigint, text) from public, anon, authenticated;
+grant execute on function public.medicyn_receta_eliminar_srv(bigint, text) to service_role;
 
 -- ---------------------------------------------------------------------
 -- La ficha ahora trae también las recetas confirmadas del afiliado.

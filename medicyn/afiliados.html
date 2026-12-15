@@ -141,6 +141,19 @@
   .rx-t th{font-size:11.5px;color:var(--gris);font-weight:600;border-top:0}
   .rx-t input{width:auto}
   .rx-t .viejo{color:var(--gris)}
+  .rx-g.sola{grid-template-columns:minmax(0,1fr)} .rx-g.sola .rx-prev{display:none}
+  .rx-c.chico{width:min(720px,100%)}
+  .rx-f .izq{margin-right:auto}
+  .btn.peligro{background:#fff;color:var(--err);border:1px solid #e7b7b7}
+  .bm-w{position:relative;margin-top:6px}
+  .bm-w input{width:100%;padding:8px 10px;font-size:13.5px}
+  .bm-l{position:absolute;left:0;right:0;top:calc(100% + 3px);z-index:30;background:#fff;border:1px solid var(--linea);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.16);max-height:330px;overflow:auto}
+  .bm-o{padding:7px 11px;cursor:pointer;border-top:1px solid #f0f3f6;font-size:13px;line-height:1.35}
+  .bm-o:first-child{border-top:0}
+  .bm-o.on,.bm-o:hover{background:var(--suave)}
+  .bm-o b{font-weight:650} .bm-o .z{color:var(--gris);font-size:12px}
+  .bm-e{padding:9px 11px;color:var(--gris);font-size:12.5px}
+  .med .ed{margin-left:auto;display:flex;gap:10px}
   .rx-f{display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--linea);background:#fafcfe}
   .rx-msg{flex:1;font-size:13.5px;color:var(--gris)} .rx-msg.err{color:var(--err)}
   @media (max-width:900px){ .rx-g{grid-template-columns:1fr} .rx-prev{min-height:240px;max-height:40vh;border-right:0;border-bottom:1px solid var(--linea)} .rx-m .f{grid-template-columns:1fr 1fr} .rx-campos .c,.rx-campos .c.s3{grid-column:span 6} }
@@ -447,27 +460,36 @@ function pintarFicha(){
 function lateral(){
   const d = ST.ficha;
   if (ST.alta) return `<div class="caja"><h3>Medicamentos</h3><div class="vacio">Los medicamentos autorizados vienen del Anexo II C de Medycin.</div></div>` + cajaRecetas();
-  const T = d.tratamientos || [];
+  const T = d.renglones || [];
   const med = T.length ? T.map(t => {
     const r = dias(t.hasta);
     const vig = r == null ? '<span class="chip cgris">Sin vencimiento</span>' : r < 0 ? `<span class="chip cbad">Vencida el ${fecha(t.hasta)}</span>` : r <= 30 ? `<span class="chip cwarn">Vence el ${fecha(t.hasta)}</span>` : `<span class="chip cok">Hasta el ${fecha(t.hasta)}</span>`;
-    const cob = t.cobertura === 100 ? '<span class="chip c100">100%</span>' : t.cobertura === 40 ? '<span class="chip c40">40%</span>' : "";
+    const cob = t.cobertura === 100 ? '<span class="chip c100">100%</span>' : t.cobertura === 40 ? '<span class="chip c40">40%</span>' : '<span class="chip cgris">Cobertura sin dato</span>';
     return `<div class="med"><div class="p">${esc(t.producto)}</div>
       <div class="d">${t.presentacion ? esc(t.presentacion) + " · " : ""}${t.dosis != null ? "Dosis mensual: " + esc(String(t.dosis).replace(".", ",")) : ""}</div>
-      <div class="ch">${cob}${vig}</div></div>`;
-  }).join("") : '<div class="vacio">No tiene medicamentos en el Anexo.</div>';
+      <div class="ch">${cob}${vig}${t.manual ? '<span class="chip cgris">Cargado a mano</span>' : ""}
+        <span class="ed"><button class="lnk" type="button" onclick="editarMed(${t.fila})">Corregir</button><button class="lnk" type="button" onclick="eliminarMed(${t.fila})">Eliminar</button></span></div></div>`;
+  }).join("") : '<div class="vacio">No tiene medicamentos cargados.</div>';
   const wa = (d.whatsapp || []).length ? `<div class="caja"><h3>WhatsApp verificado</h3>${d.whatsapp.map(w => `<div style="font-size:13.5px">${esc(w.telefono)} <span class="sec-t">· desde ${fecha(w.verificado_en)}</span></div>`).join("")}<div class="nota" style="font-size:12px;color:var(--gris);margin-top:6px">Se identificó con este número ante el asistente Medy.</div></div>` : "";
   const H = d.historial || [];
   const hist = H.length ? H.map(h => {
     const ks = Object.keys(h.cambios || {});
-    const acc = {alta: "Alta", modificacion: "Modificación", baja: "Baja", reactivacion: "Reactivación", receta: "Receta cargada"}[h.accion] || h.accion;
-    const det = h.accion === "receta" ? `: del ${fecha((h.cambios || {}).fecha)} · ${(h.cambios || {}).medicamentos} medicamento${(h.cambios || {}).medicamentos == 1 ? "" : "s"}` : ": " + ks.map(k => NOMBRE_CAMPO[k] || k).join(", ");
+    const acc = {alta: "Alta", modificacion: "Modificación", baja: "Baja", reactivacion: "Reactivación", receta: "Receta cargada",
+      receta_editada: "Receta corregida", receta_eliminada: "Receta eliminada", receta_movida: "Receta pasada a otro afiliado",
+      medicamento_alta: "Medicamento agregado", medicamento_cambio: "Medicamento corregido", medicamento_baja: "Medicamento eliminado"}[h.accion] || h.accion;
+    const c = h.cambios || {};
+    const NM = {producto_texto: "medicamento", dosis_mensual: "dosis", fecha_desde: "desde", fecha_hasta: "hasta", cobertura: "cobertura", diagnostico: "diagnóstico", observacion: "observación"};
+    const det = /^receta/.test(h.accion) ? `: del ${fecha(c.fecha)}${c.medicamentos != null ? ` · ${c.medicamentos} medicamento${c.medicamentos == 1 ? "" : "s"}` : ""}${c.a ? " → afiliado N° " + c.a : ""}`
+      : /^medicamento/.test(h.accion) ? `: ${c.producto || ""}${h.accion === "medicamento_cambio" ? " (" + ks.filter(k => NM[k]).map(k => NM[k]).join(", ") + ")" : ""}${c.motivo ? " · " + c.motivo : ""}`
+      : ": " + ks.map(k => NOMBRE_CAMPO[k] || k).join(", ");
     return `<div class="hist"><div class="q">${fecha(h.en)} ${new Date(h.en).toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit"})} · ${esc(quien(h.usuario))}</div>
       <div class="cps"><b>${esc(acc)}</b>${h.accion === "alta" ? "" : esc(det)}</div></div>`;
   }).join("") : `<div class="vacio">Sin cambios todavía${d.afiliado.origen === "anexo" ? ": la ficha tiene lo que vino del Anexo II C" : ""}.</div>`;
   const nombres = (d.anexo && d.anexo.nombres || []).filter(x => x && x !== d.afiliado.apellido_nombres);
+  const an = d.anexo || {};
   return `<div class="caja"><h3>Medicamentos autorizados</h3>${med}
-      <div class="nota" style="font-size:12px;color:var(--gris);margin-top:8px">Según el Anexo II C${d.anexo && d.anexo.renglones ? ` (${d.anexo.renglones} renglón${d.anexo.renglones > 1 ? "es" : ""})` : ""}.${nombres.length ? " En el Anexo también figura como: " + esc(nombres.join(", ")) + "." : ""}</div></div>
+      <button class="btn sec rx-sub" type="button" onclick="editarMed(null)">Agregar medicamento</button>
+      <div class="nota" style="font-size:12px;color:var(--gris);margin-top:8px">${an.renglones ? `Del Anexo II C: ${an.renglones} renglón${an.renglones > 1 ? "es" : ""}.` : "No figura en el Anexo II C."}${an.manuales ? ` Cargados a mano: ${an.manuales}.` : ""}${nombres.length ? " En el Anexo también figura como: " + esc(nombres.join(", ")) + "." : ""}</div></div>
     ${cajaRecetas()}${wa}<div class="caja"><h3>Historial de cambios</h3>${hist}</div>`;
 }
 
@@ -555,7 +577,7 @@ async function guardar(){
    Se sube un PDF o una foto; la función medicyn-receta la guarda en un depósito
    privado y la lee con Claude. Acá se revisa todo antes de guardar: nada de lo
    leído pasa a la ficha sin que alguien lo confirme. */
-const RX = {id: null, leido: null, datos: null, prop: [], url: null, tipo: null, pend: null};
+const RX = {id: null, modo: "leida", leido: null, datos: null, prop: [], url: null, tipo: null, pend: null};
 const fmtCuil = c => { const n = soloNum(c); return n.length === 11 ? `${n.slice(0, 2)}-${n.slice(2, 10)}-${n.slice(10)}` : String(c || ""); };
 const fechaOk = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && !isNaN(new Date(s + "T12:00:00Z"));
 const masDias = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -602,7 +624,7 @@ async function subirReceta(f){
   let a;
   try { a = await prepararArchivo(f); } catch (e) { alert(e.message); return; }
   if (RX.pend) quitarPend(true);
-  RX.id = null; RX.tipo = a.type; RX.url = URL.createObjectURL(a);
+  RX.id = null; RX.modo = "leida"; RX.tipo = a.type; RX.url = URL.createObjectURL(a);
   pintarRx("leyendo");
   const fd = new FormData(); fd.append("archivo", a, a.name || "receta");
   try {
@@ -711,6 +733,7 @@ function pintarRx(estado){
   const inp = (k, et, cls, tipo, ph) => `<div class="c ${cls || ""}"><label for="rx-${k}">${et}</label>${tipo === "a"
     ? `<textarea id="rx-${k}" rows="2">${esc(D[k] || "")}</textarea>`
     : `<input id="rx-${k}" type="${tipo || "text"}" value="${esc(D[k] || "")}" placeholder="${esc(ph || "")}" autocomplete="off">`}</div>`;
+  const M = RX.modo;
   const meds = D.medicamentos.map((x, i) => {
     const au = autorizado(x);
     const chip = au == null ? "" : au.ok
@@ -720,37 +743,48 @@ function pintarRx(estado){
     return `<div class="rx-m"><div class="f">${c("principio_activo", "Droga")}${c("concentracion", "Concentración")}${c("forma_farmaceutica", "Forma")}${c("presentacion", "Presentación")}${c("cantidad_envases", "Envases")}
       <button class="rx-del" type="button" title="Quitar" onclick="quitarMed(${i})">×</button></div>
       <div class="s">${chip}${x.nombre_comercial ? `<span>Marca: ${esc(x.nombre_comercial)}</span>` : ""}${x.posologia ? `<span>· ${esc(x.posologia)}</span>` : ""}</div></div>`;
-  }).join("") || `<div class="vacio">No se leyó ningún medicamento.</div>`;
+  }).join("") || `<div class="vacio">${M === "leida" ? "No se leyó ningún medicamento." : "Todavía no agregaste medicamentos."}</div>`;
+  const agregar = `<div class="bm-w"><input id="rx-bm" type="search" placeholder="Agregar medicamento: buscá por droga, marca o concentración (p. ej. metformina 850)" autocomplete="off"><div class="bm-l" hidden></div></div>`;
   const prop = RX.prop.length ? `<table class="rx-t"><thead><tr><th></th><th>Dato</th><th>En la ficha</th><th>En la receta</th></tr></thead><tbody>${RX.prop.map((x, i) => `
       <tr><td><input type="checkbox" id="rx-p-${i}" ${x.marcar ? "checked" : ""}></td><td><label for="rx-p-${i}">${esc(NOMBRE_CAMPO[x.k] || x.k)}</label></td>
       <td class="viejo">${x.actual ? esc(muestra(x.k, x.actual)) : "<i>vacío</i>"}</td><td>${x.agrega ? "Agregar: " : ""}<b>${esc(x.mostrar || muestra(x.k, x.v))}</b></td></tr>`).join("")}</tbody></table>
       <div class="nota" style="font-size:12px;color:var(--gris);margin-top:6px">Lo tildado se ${ST.alta ? "pasa al formulario del alta" : "guarda en la ficha junto con la receta"}. Lo que ya tenía la ficha y es distinto viene destildado.</div>`
     : `<div class="vacio">La receta no trae datos nuevos para la ficha.</div>`;
   const pac = [D.paciente_nombre, D.paciente_doc && "DNI " + D.paciente_doc, D.paciente_cobertura, D.paciente_nro && "N° " + D.paciente_nro].filter(Boolean).join(" · ");
-  m.innerHTML = `<div class="rx-c">${cab("Receta leída: revisala antes de guardar")}
-    <div class="rx-g"><div class="rx-prev">${prev}</div><div class="rx-der">
+  const titulo = M === "manual" ? "Cargar una receta a mano" : M === "editar" ? "Corregir la receta" : "Receta leída: revisala antes de guardar";
+  m.innerHTML = `<div class="rx-c${prev ? "" : " chico"}">${cab(titulo)}
+    <div class="rx-g${prev ? "" : " sola"}"><div class="rx-prev">${prev}</div><div class="rx-der">
       ${A.map(a => `<div class="rx-av ${a[0]}">${esc(a[1])}</div>`).join("")}
-      <h4>Paciente según la receta</h4><div class="rx-pac">${esc(pac || "No se leyeron los datos del paciente.")}</div>
+      ${M === "leida" || pac ? `<h4>Paciente según la receta</h4><div class="rx-pac">${esc(pac || "No se leyeron los datos del paciente.")}</div>` : ""}
       <h4>Receta</h4>
       <div class="rx-campos">
         ${inp("fecha_receta", "Fecha de la receta *", "", "date")}${inp("vigencia_desde", "Vigente desde", "", "date")}${inp("vigencia_hasta", "Vigente hasta", "", "date")}
         <div class="c"><label for="rx-tipo">Tipo</label><select id="rx-tipo">${opts([["", "—"], ["electronica", "Electrónica"], ["manuscrita", "Manuscrita"], ["otro", "Otro"]], D.tipo)}</select></div>
-        ${inp("cuir", "CUIR", "s3", "text", "Clave de la receta electrónica")}
+        ${inp("cuir", "CUIR o N° de receta", "s3", "text", "Clave o número de la receta electrónica")}
         ${inp("medico_nombre", "Médico", "s3")}${inp("medico_matricula", "Matrícula")}${inp("medico_especialidad", "Especialidad")}
         ${inp("diagnostico", "Diagnóstico", "s6", "a")}
+        ${M === "leida" ? "" : inp("observacion", "Observación", "s6", "a")}
       </div>
       <div class="nota" style="font-size:12px;color:var(--gris);margin-top:6px">Sin fecha de vencimiento escrita, la receta vale 30 días corridos desde que empieza a regir.</div>
-      <h4>Medicamentos recetados</h4>${meds}
-      <h4>Completar la ficha</h4>${prop}
+      <h4>Medicamentos recetados</h4>${meds}${agregar}
+      ${M === "leida" ? `<h4>Completar la ficha</h4>${prop}` : ""}
     </div></div>
-    <div class="rx-f"><div class="rx-msg" id="rx-msg"></div>
-      <button class="btn sec" type="button" onclick="descartarRx()">Descartar</button>
-      <button class="btn" type="button" id="rx-ok" onclick="guardarRx()">${ST.alta ? "Usar en el alta" : "Guardar receta"}</button></div></div>`;
+    <div class="rx-f">${M === "editar" ? `<button class="btn peligro izq" type="button" onclick="eliminarReceta(${RX.id})">Eliminar receta</button>` : ""}<div class="rx-msg" id="rx-msg"></div>
+      <button class="btn sec" type="button" onclick="${M === "leida" ? "descartarRx()" : "cerrarRxPreguntando()"}">${M === "leida" ? "Descartar" : "Cancelar"}</button>
+      <button class="btn" type="button" id="rx-ok" onclick="guardarRx()">${ST.alta ? "Usar en el alta" : M === "editar" ? "Guardar cambios" : "Guardar receta"}</button></div></div>`;
+  activarBuscador(document.getElementById("rx-bm"), x => {
+    leerFormRx();
+    RX.datos.medicamentos.push(x.libre ? {principio_activo: x.libre, cantidad_envases: "1"} : {
+      principio_activo: x.droga, concentracion: x.concentracion || "", forma_farmaceutica: x.forma || "",
+      presentacion: x.unidades ? "x " + String(+x.unidades) : (x.presentacion || ""), nombre_comercial: x.marca || "", cantidad_envases: "1"});
+    pintarRx("listo");
+    const b = document.getElementById("rx-bm"); if (b) b.focus();
+  });
 }
 
 function leerFormRx(){
   const D = RX.datos, v = id => { const el = document.getElementById(id); return el ? el.value.trim() : ""; };
-  ["fecha_receta", "vigencia_desde", "vigencia_hasta", "cuir", "medico_nombre", "medico_matricula", "medico_especialidad", "diagnostico", "tipo"].forEach(k => { if (document.getElementById("rx-" + k)) D[k] = v("rx-" + k); });
+  ["fecha_receta", "vigencia_desde", "vigencia_hasta", "cuir", "medico_nombre", "medico_matricula", "medico_especialidad", "diagnostico", "observacion", "tipo"].forEach(k => { if (document.getElementById("rx-" + k)) D[k] = v("rx-" + k); });
   document.querySelectorAll("#rx input[data-m]").forEach(el => { const x = D.medicamentos[+el.dataset.m]; if (x) x[el.dataset.k] = el.value.trim(); });
   RX.prop.forEach((x, i) => { const el = document.getElementById("rx-p-" + i); if (el) x.marcar = el.checked; });
 }
@@ -765,6 +799,19 @@ async function guardarRx(){
   if (D.fecha_receta > hoyISO()) return err("La fecha de la receta es posterior a hoy.");
   D.medicamentos = D.medicamentos.filter(x => String(x.principio_activo || x.nombre_comercial || "").trim());
   if (!D.medicamentos.length) return err("La receta tiene que tener al menos un medicamento.");
+  if (RX.modo !== "leida") {
+    const nro = ST.ficha.afiliado.nro_afiliado;
+    b.disabled = true; msg.className = "rx-msg"; msg.textContent = "Guardando…";
+    try {
+      if (RX.modo === "manual") await rpc("medicyn_receta_nueva", {p_nro: nro, p: {...D}});
+      else await rpc("medicyn_receta_editar", {p_id: RX.id, p_nro: nro, p: {...D}});
+    } catch (e) { b.disabled = false; return err(e.message); }
+    const era = RX.modo;
+    RX.id = null; RX.modo = "leida"; cerrarRx(); ST.lista = null;
+    await abrirFicha(nro);
+    toast(era === "manual" ? "Receta guardada" : "Receta corregida");
+    return;
+  }
   const elegidas = RX.prop.filter(x => x.marcar);
   const cambios = Object.fromEntries(elegidas.map(x => [x.k, x.v]));
   const E = validar({...ST.form, ...cambios});
@@ -795,15 +842,54 @@ async function guardarRx(){
 function cerrarRx(){
   const m = document.getElementById("rx");
   m.classList.remove("on"); m.innerHTML = ""; document.body.style.overflow = "";
-  if (RX.url) { URL.revokeObjectURL(RX.url); RX.url = null; }
+  if (RX.url) { if (RX.url.startsWith("blob:")) URL.revokeObjectURL(RX.url); RX.url = null; }
 }
 function descartarRx(){
-  if (RX.id) fnReceta({accion: "descartar", id: RX.id}).catch(() => null);
-  RX.id = null; cerrarRx();
+  if (RX.id && RX.modo === "leida") fnReceta({accion: "descartar", id: RX.id}).catch(() => null);
+  RX.id = null; RX.modo = "leida"; cerrarRx();
 }
 function cerrarRxPreguntando(){
-  if (RX.id && !confirm("¿Descartar la receta leída? No se guarda nada.")) return;
+  if (RX.modo === "leida" && RX.id && !confirm("¿Descartar la receta leída? No se guarda nada.")) return;
+  if (RX.modo !== "leida" && !confirm("¿Cerrar sin guardar los cambios?")) return;
   descartarRx();
+}
+
+/* Receta cargada a mano (sin archivo) y corrección de una ya guardada. */
+function recetaVacia(){
+  return {tipo: "", cuir: "", fecha_receta: hoyISO(), vigencia_desde: "", vigencia_hasta: "", paciente_nombre: "", paciente_doc: "",
+    paciente_cobertura: "", paciente_nro: "", medico_nombre: "", medico_matricula: "", medico_especialidad: "", diagnostico: "",
+    medicamentos: [], observacion: ""};
+}
+function recetaAMano(){
+  if (ST.dirty) { alert("Guardá o descartá los cambios de la ficha antes de cargar una receta."); return; }
+  Object.assign(RX, {id: null, modo: "manual", leido: {}, datos: recetaVacia(), prop: [], url: null, tipo: null});
+  pintarRx("listo");
+  const b = document.getElementById("rx-bm"); if (b) b.focus();
+}
+async function editarReceta(id){
+  if (ST.dirty) { alert("Guardá o descartá los cambios de la ficha antes de corregir una receta."); return; }
+  const r = (ST.ficha.recetas || []).find(x => x.id === id);
+  if (!r) return;
+  Object.assign(RX, {id, modo: "editar", leido: {}, prop: [], url: null, tipo: null, datos: {
+    tipo: r.tipo || "", cuir: r.cuir || "", fecha_receta: r.fecha || "", vigencia_desde: r.desde || "", vigencia_hasta: r.hasta || "",
+    paciente_nombre: r.paciente_nombre || "", paciente_doc: r.paciente_doc || "", paciente_cobertura: r.paciente_cobertura || "",
+    paciente_nro: r.paciente_nro || "", medico_nombre: r.medico || "", medico_matricula: r.matricula || "",
+    medico_especialidad: r.especialidad || "", diagnostico: r.diagnostico || "",
+    medicamentos: (r.medicamentos || []).map(m => ({...m})), observacion: r.observacion || ""}});
+  if (r.archivo) {
+    try { const v = await fnReceta({accion: "ver", id}); RX.url = v.url; RX.tipo = /\.pdf(\?|$)/i.test(v.url) ? "application/pdf" : "image/jpeg"; }
+    catch (e) { /* se corrige igual, sin la imagen */ }
+  }
+  pintarRx("listo");
+}
+async function eliminarReceta(id){
+  const r = (ST.ficha.recetas || []).find(x => x.id === id);
+  if (!confirm(`¿Eliminar la receta${r ? " del " + fecha(r.fecha) : ""}?${r && r.archivo ? " Se borra también el archivo." : ""} Queda constancia en el historial.`)) return;
+  try { await fnReceta({accion: "eliminar", id}); }
+  catch (e) { alert(e.message); return; }
+  RX.id = null; RX.modo = "leida"; cerrarRx();
+  await abrirFicha(ST.ficha.afiliado.nro_afiliado);
+  toast("Receta eliminada");
 }
 function quitarPend(silencio){
   if (!RX.pend) return;
@@ -823,6 +909,134 @@ async function verReceta(id){
   catch (e) { if (w) w.close(); alert(e.message); }
 }
 
+/* ---------- Buscador de medicamentos ----------
+   Espera a que se deje de tipear (250 ms) antes de buscar, no muestra respuestas
+   viejas si llega una más nueva, y recuerda lo ya buscado. Flechas + Enter para elegir. */
+const BUSCA = {cache: new Map(), n: 0};
+const labCorto = l => String(l || "").replace(/\b(laboratorios?|lab\.?|s\.?\s?a\.?\s?i?\.?\s?c?\.?|s\.?r\.?l\.?|sa|saic|srl|argentina)\b/gi, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 2).join(" ");
+function activarBuscador(inp, alElegir){
+  if (!inp) return;
+  const lista = inp.parentNode.querySelector(".bm-l");
+  let t = null, sel = -1, res = [], q = "";
+  const cerrar = () => { lista.hidden = true; };
+  const pintar = estado => {
+    if (q.trim().length < 2) { cerrar(); return; }
+    const libre = `<div class="bm-o${sel === res.length ? " on" : ""}" data-i="${res.length}">Usar <b>«${esc(q.trim())}»</b> tal como lo escribí</div>`;
+    lista.innerHTML = (estado === "buscando" && !res.length ? '<div class="bm-e">Buscando…</div>'
+      : estado && estado.error ? `<div class="bm-e">No se pudo buscar: ${esc(estado.error)}</div>`
+      : !res.length ? '<div class="bm-e">No está en la base de medicamentos.</div>' : "")
+      + res.map((x, i) => `<div class="bm-o${i === sel ? " on" : ""}" data-i="${i}"><b>${esc(x.droga)}${x.concentracion ? " " + esc(x.concentracion) : ""}</b>
+          <span class="z">· ${esc([x.forma, x.presentacion].filter(Boolean).join(" · "))}</span><br><span class="z">${esc(x.marca || "")}${x.laboratorio ? " (" + esc(labCorto(x.laboratorio)) + ")" : ""}</span></div>`).join("")
+      + libre;
+    lista.hidden = false;
+    const on = lista.querySelector(".bm-o.on"); if (on) on.scrollIntoView({block: "nearest"});
+  };
+  const buscar = async texto => {
+    const k = texto.trim().toLowerCase().replace(/\s+/g, " ");
+    if (k.length < 2) { res = []; cerrar(); return; }
+    if (BUSCA.cache.has(k)) { res = BUSCA.cache.get(k); sel = res.length ? 0 : -1; pintar(); return; }
+    const n = ++BUSCA.n;
+    pintar("buscando");
+    try {
+      const r = (await rpc("medicyn_buscar_medicamento", {p_q: k, p_lim: 20})) || [];
+      BUSCA.cache.set(k, r);
+      if (n !== BUSCA.n || inp.value.trim().toLowerCase().replace(/\s+/g, " ") !== k) return;   // llegó tarde: ya se tipeó otra cosa
+      res = r; sel = res.length ? 0 : -1; pintar();
+    } catch (e) { if (n === BUSCA.n) { res = []; pintar({error: e.message}); } }
+  };
+  const elegir = i => {
+    const x = i >= 0 && i < res.length ? res[i] : (q.trim() ? {libre: q.trim()} : null);
+    if (!x) return;
+    clearTimeout(t); inp.value = ""; q = ""; res = []; cerrar();
+    alElegir(x);
+  };
+  inp.addEventListener("input", () => { q = inp.value; clearTimeout(t); if (q.trim().length < 2) { res = []; cerrar(); return; } t = setTimeout(() => buscar(q), 250); });
+  inp.addEventListener("keydown", e => {
+    const tot = res.length + (q.trim() ? 1 : 0);
+    if (e.key === "ArrowDown" && tot) { e.preventDefault(); sel = (sel + 1) % tot; pintar(); }
+    else if (e.key === "ArrowUp" && tot) { e.preventDefault(); sel = (sel - 1 + tot) % tot; pintar(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (lista.hidden) { clearTimeout(t); buscar(inp.value); } else elegir(sel < 0 ? res.length : sel); }
+    else if (e.key === "Escape") { if (!lista.hidden) { e.stopPropagation(); cerrar(); } }
+  });
+  inp.addEventListener("focus", () => { if (q.trim().length >= 2 && (res.length || BUSCA.cache.has(q.trim().toLowerCase()))) pintar(); });
+  inp.addEventListener("blur", () => setTimeout(cerrar, 150));
+  lista.addEventListener("mousedown", e => { const o = e.target.closest("[data-i]"); if (o) { e.preventDefault(); elegir(+o.dataset.i); } });
+}
+
+/* ---------- Medicamentos del afiliado: agregar, corregir, eliminar ---------- */
+const MED = {fila: null, catalogo_id: null};
+const textoProducto = x => {
+  const pres = /^\d/.test(x.presentacion || "") ? x.presentacion : [x.concentracion, x.forma, x.unidades ? "x " + (+x.unidades) : ""].filter(Boolean).join(" ");
+  return [x.droga, pres].filter(Boolean).join(" ") + (x.marca && !String(x.droga).includes(x.marca) ? " - " + x.marca : "");
+};
+function editarMed(fila){
+  if (ST.dirty) { alert("Guardá o descartá los cambios de la ficha antes de cargar medicamentos."); return; }
+  const t = fila == null ? {} : (ST.ficha.renglones || []).find(x => x.fila === fila);
+  if (!t) return;
+  MED.fila = fila; MED.catalogo_id = t.catalogo_id || null;
+  const m = document.getElementById("rx");
+  m.classList.add("on"); document.body.style.overflow = "hidden";
+  const v = x => esc(x == null ? "" : String(x));
+  m.innerHTML = `<div class="rx-c chico"><div class="rx-h"><h2>${fila == null ? "Agregar medicamento" : "Corregir medicamento"}</h2><button class="rx-x" type="button" title="Cerrar" onclick="cerrarMed()">×</button></div>
+    <div class="rx-g sola"><div class="rx-prev"></div><div class="rx-der">
+      <h4>Medicamento</h4>
+      <div class="bm-w"><input id="md-bm" type="search" placeholder="Buscá por droga, marca o concentración (p. ej. losartan 50)" autocomplete="off"><div class="bm-l" hidden></div></div>
+      <div class="rx-campos" style="margin-top:10px">
+        <div class="c s6"><label for="md-prod">Medicamento como queda en la ficha *</label><input id="md-prod" value="${v(t.producto)}" autocomplete="off"></div>
+        <div class="c"><label for="md-dosis">Dosis por mes</label><input id="md-dosis" inputmode="decimal" value="${v(t.dosis)}" placeholder="p. ej. 60"></div>
+        <div class="c"><label for="md-desde">Autorizado desde</label><input id="md-desde" type="date" value="${v(t.desde)}"></div>
+        <div class="c"><label for="md-hasta">Autorizado hasta</label><input id="md-hasta" type="date" value="${v(t.hasta)}"></div>
+        <div class="c"><label for="md-cob">Cobertura</label><select id="md-cob">${opts([["", "Sin dato"], ["40", "40%"], ["100", "100%"]], t.cobertura == null ? "" : String(t.cobertura))}</select></div>
+        <div class="c s6"><label for="md-diag">Diagnóstico</label><input id="md-diag" value="${v(t.diagnostico)}"></div>
+        <div class="c s6"><label for="md-obs">Observación</label><textarea id="md-obs" rows="2">${v(t.observacion)}</textarea></div>
+      </div>
+      ${fila != null && !t.manual ? '<div class="nota" style="font-size:12px;color:var(--gris);margin-top:8px">Este renglón vino del Anexo II C. Lo que cambies queda en el historial con el dato anterior.</div>' : ""}
+    </div></div>
+    <div class="rx-f">${fila != null ? `<button class="btn peligro izq" type="button" onclick="eliminarMed(${fila})">Eliminar</button>` : ""}<div class="rx-msg" id="md-msg"></div>
+      <button class="btn sec" type="button" onclick="cerrarMed()">Cancelar</button>
+      <button class="btn" type="button" id="md-ok" onclick="guardarMed()">Guardar</button></div></div>`;
+  activarBuscador(document.getElementById("md-bm"), x => {
+    document.getElementById("md-prod").value = x.libre || textoProducto(x);
+    MED.catalogo_id = x.libre ? null : (x.catalogo_id || null);
+    document.getElementById("md-dosis").focus();
+  });
+  document.getElementById("md-prod").addEventListener("input", () => { MED.catalogo_id = null; });
+  document.getElementById(fila == null ? "md-bm" : "md-dosis").focus();
+}
+function cerrarMed(){ const m = document.getElementById("rx"); m.classList.remove("on"); m.innerHTML = ""; document.body.style.overflow = ""; }
+async function guardarMed(){
+  const g = id => document.getElementById(id).value.trim();
+  const msg = document.getElementById("md-msg"), b = document.getElementById("md-ok");
+  const err = t => { msg.className = "rx-msg err"; msg.textContent = t; };
+  if (!g("md-prod")) return err("Elegí o escribí el medicamento.");
+  if (g("md-dosis") && !/^\d+([.,]\d+)?$/.test(g("md-dosis"))) return err("La dosis por mes tiene que ser un número.");
+  if (g("md-desde") && g("md-hasta") && g("md-desde") > g("md-hasta")) return err("La autorización termina antes de empezar.");
+  const nro = ST.ficha.afiliado.nro_afiliado;
+  b.disabled = true; msg.className = "rx-msg"; msg.textContent = "Guardando…";
+  try {
+    await rpc("medicyn_medicamento_guardar", {p_nro: nro, p: {fila: MED.fila, producto_texto: g("md-prod"), catalogo_id: MED.catalogo_id,
+      dosis_mensual: g("md-dosis").replace(",", "."), fecha_desde: g("md-desde"), fecha_hasta: g("md-hasta"), cobertura: g("md-cob"),
+      diagnostico: g("md-diag"), observacion: g("md-obs")}});
+  } catch (e) { b.disabled = false; return err(e.message); }
+  const nuevo = MED.fila == null;
+  cerrarMed(); ST.lista = null;
+  await abrirFicha(nro);
+  toast(nuevo ? "Medicamento agregado" : "Medicamento corregido");
+}
+async function eliminarMed(fila){
+  const t = (ST.ficha.renglones || []).find(x => x.fila === fila);
+  if (!t) return;
+  if (ST.dirty) { alert("Guardá o descartá los cambios de la ficha antes de cargar medicamentos."); return; }
+  const motivo = prompt(`¿Por qué se elimina «${t.producto}»?${t.manual ? "" : " (vino del Anexo II C)"}\nQueda en el historial y se puede recuperar.`);
+  if (motivo == null) return;
+  if (!motivo.trim()) { alert("Escribí el motivo para poder eliminarlo."); return; }
+  try { await rpc("medicyn_medicamento_eliminar", {p_fila: fila, p_motivo: motivo.trim()}); }
+  catch (e) { alert(e.message); return; }
+  cerrarMed(); ST.lista = null;
+  await abrirFicha(ST.ficha.afiliado.nro_afiliado);
+  toast("Medicamento eliminado");
+}
+
 function cajaRecetas(){
   const btn = `<button class="btn sec rx-sub" type="button" onclick="elegirReceta()">Subir receta</button>`;
   if (ST.alta) return `<div class="caja"><h3>Receta</h3>${RX.pend
@@ -835,9 +1049,10 @@ function cajaRecetas(){
     const meds = (r.medicamentos || []).map(m => medTxt(m) + (m.cantidad_envases ? " ×" + m.cantidad_envases : "")).join(" · ");
     return `<div class="med"><div class="p">Receta del ${fecha(r.fecha)}${r.medico ? " · " + esc(r.medico) : ""}</div>
       <div class="d">${esc(meds)}</div>${r.diagnostico ? `<div class="d">Diagnóstico: ${esc(r.diagnostico)}</div>` : ""}
-      <div class="ch">${vig}${r.origen === "whatsapp" ? '<span class="chip cgris">Por WhatsApp</span>' : ""}<button class="lnk" type="button" onclick="verReceta(${r.id})">Ver receta</button></div></div>`;
+      <div class="ch">${vig}${r.origen === "whatsapp" ? '<span class="chip cgris">Por WhatsApp</span>' : ""}${r.archivo ? "" : '<span class="chip cgris">Cargada a mano</span>'}
+        <span class="ed">${r.archivo ? `<button class="lnk" type="button" onclick="verReceta(${r.id})">Ver</button>` : ""}<button class="lnk" type="button" onclick="editarReceta(${r.id})">Corregir</button><button class="lnk" type="button" onclick="eliminarReceta(${r.id})">Eliminar</button></span></div></div>`;
   }).join("") : `<div class="vacio">Todavía no tiene recetas cargadas.</div>`;
-  return `<div class="caja"><h3>Recetas</h3>${lst}${btn}</div>`;
+  return `<div class="caja"><h3>Recetas</h3>${lst}<div style="display:flex;gap:8px;flex-wrap:wrap">${btn}<button class="btn sec rx-sub" type="button" onclick="recetaAMano()">Cargar a mano</button></div></div>`;
 }
 </script>
 </body>
