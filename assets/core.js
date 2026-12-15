@@ -659,14 +659,14 @@ window.EYG = (function(){
       desc:"Los afiliados crónicos de IPAM Salud que atiende Medycin: qué toma cada uno, con qué cobertura y hasta cuándo, si lo tenemos y, si falta, sus reemplazos exactos (misma droga y concentración, otro laboratorio). Incluye el abastecimiento.",
       roles:["direccion"], ready:true, path:()=>"medicyn/index.html"},
     {key:"medycin_portal", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"📱", titulo:"Portal del afiliado",
-      desc:"Lo que ve el afiliado con su número: su medicación, la cobertura, hasta cuándo está autorizada y cuánto paga. Hoy en simulación: sólo personal autorizado.",
+      desc:"Lo que ve el afiliado con su número: sus medicamentos, la cobertura, hasta cuándo está autorizada y cuánto paga. Hoy en simulación: sólo personal autorizado.",
       roles:["direccion"], ready:true, path:()=>"medicyn/portal.html"},
     /* Gestión de afiliados: la ficha completa de cada afiliado (documento, afiliación, contacto,
        domicilio de entrega, responsable, médico) con historial de cambios. Tiene su propio
        ingreso con la marca de Medycin (medicyn/ingreso.html) y la usa el equipo de Medycin con
        el rol "medycin", que no ve nada más del Core. Datos: medicyn_afiliado (medicyn-afiliados.sql). */
     {key:"medycin_afiliados", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"🗂️", titulo:"Gestión de afiliados",
-      desc:"Para el equipo de Medycin: alta y modificación de afiliados con todos sus datos (documento, afiliación, contacto, domicilio de entrega, responsable y médico), su medicación y el historial de cambios.",
+      desc:"Para el equipo de Medycin: alta y modificación de afiliados con todos sus datos (documento, afiliación, contacto, domicilio de entrega, responsable y médico), sus medicamentos y el historial de cambios.",
       roles:["direccion","medycin"], ready:true, path:()=>"medicyn/afiliados.html"},
     {key:"medycin_medy", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"💬", titulo:"Asistente Medy (WhatsApp)",
       desc:"Las charlas de los afiliados con Medy y los pedidos que tomó para resolver. Hoy se consulta desde WhatsApp, en modo interno.",
