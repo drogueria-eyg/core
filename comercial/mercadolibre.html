@@ -349,7 +349,7 @@ function empujarTasasMotor(todas, forzar){
     const dias = (new Date(D.g.to) - new Date(D.g.from)) / 86400e3 + 1;
     if(!D.g.billingComplete || !(dias >= 7)) return;
     // se manda cuando cambian (como mucho cada 5 min) y, si no cambian, cada 3 h para que no queden viejas
-    const tasas = { imp:T.imp, aparte:T.aparte, pubResto:T.resto, label:T.label, pubItem:T.pubItem, comItem:T.comItem,
+    const tasas = { imp:T.imp, aparte:T.aparte, pubResto:T.resto, label:T.label, pubItem:T.pubItem, comItem:T.comItem, comUlt:T.comUlt,
       revisar: todas.filter(r=>r.c && r.c.revisar).map(r=>r.x.item_id) };
     const sig = firmaTasas(tasas), k = "eyg_ml_tasas_push", prev = JSON.parse(localStorage.getItem(k) || "{}");
     const hace = Date.now() - (+prev.t || 0);
@@ -1494,9 +1494,14 @@ function tasasReales(){
       // Premium suele ser bastante menos que la tarifa que informa (Ensure Premium 18,9 % real vs 28,4 %).
       const cS = {}, cP = {}, cN = {};
       for(const v of B.liq){ const its = v.items||[]; if(its.length!==1 || !(+v.precio>0)) continue; const id = its[0].id; cS[id] = (cS[id]||0) + (+v.comision||0) + (+v.cuotas||0); cP[id] = (cP[id]||0) + (+v.precio); cN[id] = (cN[id]||0) + 1; }
+      // 16/12/2026: tasa de las 3 ÚLTIMAS ventas (la Premium cambia el costo de cuotas con el precio). Igual que tasas.ts
+      const ult = {};
+      for(const v of B.liq){ const its = v.items||[]; if(its.length!==1 || !(+v.precio>0)) continue; (ult[its[0].id] ||= []).push({ f:String(v.fecha||v.day||""), s:(+v.comision||0)+(+v.cuotas||0), p:+v.precio }); }
+      const comUlt = {};
+      for(const id in ult){ const u = ult[id].sort((a,b)=>b.f.localeCompare(a.f)).slice(0,3); if(u.length>=2) comUlt[id] = { pct: u.reduce((a,x)=>a+x.s,0)/u.reduce((a,x)=>a+x.p,0)*100, n:u.length }; }
       t = { imp:(B.impPeriodo + B.ret)/B.ventas*100, aparte:(B.aparte + B.full)/B.ventas*100, pubCuenta:B.publi/B.ventas*100,
             resto, pubItem: Object.fromEntries(Object.keys(gasto).filter(id=>uLiq[id]&&vPub[id]).map(id=>[id, gasto[id]/vPub[id]*100])),
-            comItem: Object.fromEntries(Object.keys(cN).filter(id=>cN[id]>=3).map(id=>[id, { pct: cS[id]/cP[id]*100, n: cN[id] }])),
+            comItem: Object.fromEntries(Object.keys(cN).filter(id=>cN[id]>=3).map(id=>[id, { pct: cS[id]/cP[id]*100, n: cN[id] }])), comUlt,
             pubSinVenta: id => (gasto[id] > 0 && !uLiq[id]) ? gasto[id] : 0,
             pubDe: id => resto + ((gasto[id] && uLiq[id] && vPub[id]) ? gasto[id]/vPub[id]*100 : 0), label:(rango().label||"el período"),
             comDe: id => cN[id] >= 3 ? { pct: cS[id]/cP[id]*100, n: cN[id] } : null };
@@ -1511,7 +1516,19 @@ function conPubTxt(r){ const pm = +(tasasDe(r.x).pubMedida)||0; if(!(pm>0.05) ||
 function tasasDe(x){
   const P = paramsCuenta(), T = tasasReales();
   // sin publicidad (12/12, Diego: es un costo variable que se decide aparte): el motor no la cuenta; igual que motor.ts
-  return T ? { imp:T.imp, pub:0, pubMedida:T.pubDe(x.item_id), aparte:T.aparte, com:T.comDe(x.item_id), real:true } : { imp:P.imp, pub:0, pubMedida:P.pub, aparte:P.aparte, com:null, real:false };
+  // 16/12/2026: en la Premium, la tasa más alta entre el promedio y las 3 últimas ventas (igual que motor.ts comDe)
+  const a = T ? T.comDe(x.item_id) : null, b = T && x.tipo==="gold_pro" ? (T.comUlt||{})[x.item_id] || null : null;
+  const com = a && b ? (+b.pct > +a.pct ? b : a) : (a || b);
+  return T ? { imp:T.imp, pub:0, pubMedida:T.pubDe(x.item_id), aparte:T.aparte, com, real:true } : { imp:P.imp, pub:0, pubMedida:P.pub, aparte:P.aparte, com:null, real:false };
+}
+/* LO QUE PONE ML EN UNA COMPARTIDA (16/12/2026): el MENOR entre el % de la foto y ratio_meli / lo que ML dice que pone al
+   precio sugerido (modelo «flex»). Igual que motor.ts mlPone: cambiar en los dos lados. */
+function mlPone(pp, orig, pc){
+  const d = Math.max(0, orig - pc), c = [];
+  if(+pp.meli_pct>0) c.push(d*(+pp.meli_pct)/((+pp.meli_pct)+(+pp.vendedor_pct||0)));
+  if(pp.ratio_meli!=null && isFinite(+pp.ratio_meli)) c.push(d*(+pp.ratio_meli));
+  if(pp.ml_sug!=null && pp.precio_sug!=null && Math.abs(+pp.precio_sug - pc) <= 1) c.push(+pp.ml_sug);
+  return c.length ? Math.max(0, Math.min(...c)) : 0;
 }
 function margenA(p, x, costo){
   const P = paramsCuenta(), cg = x.cargos_hoy||{}, p0 = +x.precio_venta||+x.precio||p;
@@ -1584,7 +1601,7 @@ function calcComp(x){
   const A = p => margenA(p, x, costo);
   // promo compartida en curso (15/12): lo que pone ML también es plata nuestra (igual que motor.ts: cambiar en los dos lados)
   const enComp = (x.promos||[]).find(pp=>["SMART","SMART_LIGHTNING","DEAL"].includes(pp.tipo) && pp.estado==="started" && +pp.meli_pct>0 && +pp.precio>0);
-  const mlHoy = enComp ? Math.max(0, ((+enComp.original||lista) - +enComp.precio) * (+enComp.meli_pct/(+enComp.meli_pct + (+enComp.vendedor_pct||0)))) : 0;
+  const mlHoy = enComp ? mlPone(enComp, +enComp.original||lista, +enComp.precio) : 0;
   const ventaEf = venta + mlHoy;
   const hoy = A(ventaEf), alG = ganar!=null ? A(ganar) : null;
   const gHoy = hoy.gan, gGanar = alG ? alG.gan : null;
@@ -1600,7 +1617,7 @@ function calcComp(x){
   // y marca el precio (gana ella o gana esta Premium). 15/12, igual que motor.ts: cambiar en los dos lados.
   let pIgual = null, gemela = null, gGemela = null;
   if(x.tipo==="gold_pro" && costo!=null && c.pr){
-    const tw = (D.comp?.filas||[]).find(f=>{ if(f.item_id===x.item_id || f.tipo!=="gold_special" || !(f.estado==="winning" || f.ganador_item===x.item_id)) return false; const cf = costoItem(f.item_id, new Date().toISOString()); return cf.pr && cf.pr.id===c.pr.id && (+cf.factor||1)===(+c.factor||1); });
+    const tw = (D.comp?.filas||[]).find(f=>{ if(f.item_id===x.item_id || f.tipo!=="gold_special" || !(f.estado==="winning" || f.ganador_item===x.item_id || +f.vendidas>0)) return false; const cf = costoItem(f.item_id, new Date().toISOString()); return cf.pr && cf.pr.id===c.pr.id && (+cf.factor||1)===(+c.factor||1); });
     const vC = tw ? (+tw.precio_venta || +tw.precio || 0) : 0, gC = tw && vC>0 ? margenA(vC, tw, costo).gan : null;
     if(tw && gC!=null && gC/vC*100 >= RG.min-0.05){ pIgual = precioParaGan(x, costo, gC); gemela = tw.item_id; gGemela = gC; }
   }
@@ -1617,8 +1634,8 @@ function calcComp(x){
   if(ganar!=null && costo!=null) for(const p of (x.promos||[])){
     if(p.estado!=="candidate" || !(p.flex_min>0 && p.flex_max>0) || !(+p.meli_pct>0)) continue;
     const pc = Math.min(ganar, +p.flex_max); if(pc < +p.flex_min) continue;
-    const ratio = (+p.meli_pct)/((+p.meli_pct)+(+p.vendedor_pct||0)), orig = +p.original || lista;
-    const ml = (orig - pc)*ratio, efectivo = pc + ml, g = A(efectivo).gan;
+    const orig = +p.original || lista;
+    const ml = mlPone(p, orig, pc), efectivo = pc + ml, g = A(efectivo).gan;
     // el tope se mide sobre lo que pone EyG: lo que pone ML no es plata nuestra
     if(g!=null && (!promo || g > promo.g)) promo = { p, comprador: pc, ml, efectivo, g, m: g/efectivo };
   }
@@ -1652,9 +1669,13 @@ function accionMotor(r){
   if(pMin==null) return { k:"nada", cls:"bad", t:"Ningún precio deja el margen mínimo" };
   // sin tope como piso (15/12): el único piso es el margen. Igual que motor.ts
   const pisoReal = pBase;
+  // 16/12/2026 (Diego): para ganar el catálogo, $100 MENOS que lo que piden; piso = 10 % a ese precio (y la Clásica en una Premium). Igual que motor.ts
+  const pGan = r.ganar!=null ? Math.floor(r.ganar - 100) : null;
+  const okGan = pGan!=null && pGan>0 && ((margenA(pGan, x, r.costo).m ?? -9)*100 >= RG.min-0.05) && !(r.pIgual!=null && pGan < r.pIgual-0.5);
+  const bajoPiso = (r.hoy.m ?? -9)*100 < RG.min-0.05 || (r.pIgual!=null && v < r.pIgual-0.5);
   if(x.estado==="winning"){
     if(r.enComp && (r.hoy.m ?? -9)*100 >= RG.min-0.05) return { k:"mantener", cls:"ok", t:`En «${r.enComp.nombre||r.enComp.tipo}»: el comprador paga ${money(r.venta)}, ML pone ${money(r.mlHoy)} · margen ${pctTxt(r.gHoy,v)}; no se toca` };
-    if(v < pBase-0.5) return { k:"subir", cls:"warn", p:pBase, t:`Gana pero deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
+    if(v < pBase-0.5 && bajoPiso) return { k:"subir", cls:"warn", p:pBase, t:`Gana pero deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${zmTxt}` };
     // liquidación: el objetivo es vaciar el stock, no tantear subas
     if(RG.rol==="liquidar") return { k:"mantener", cls:"ok", t:`Liquidación: ganando con ${pctTxt(r.gHoy,v)} sobre el costo del lote; no subir${zmTxt}` };
     // sin ventas todavía (15/12): no se tantea para arriba. Igual que motor.ts
@@ -1670,8 +1691,8 @@ function accionMotor(r){
     }
     if(r.promo && r.promo.m*100 >= RG.min && (r.gGanar==null || r.promo.g > r.gGanar))
       return { k:"promo", cls:"ok", p:r.promo.comprador, t:`Entrar en «${r.promo.p.nombre||r.promo.p.tipo}»: el comprador paga ${money(r.promo.comprador)}, ML pone ${money(r.promo.ml)} · margen ${pctTxt(r.promo.g,r.promo.efectivo)}` };
-    if(r.ganar!=null && r.ganar >= pisoReal-0.5 && r.ganar < v-0.5)
-      return { k:"bajar", cls:"ok", p:r.ganar, t:`Bajar a ${money(r.ganar)} para ganar · margen ${pctTxt(r.gGanar,r.ganar)}` };
+    if(pGan!=null && okGan && pGan < r.venta-0.5)
+      return { k:"bajar", cls:"ok", p:pGan, t:`Bajar a ${money(pGan)} ($100 menos de lo que piden para ganar, ${money(r.ganar)}) · margen ${pctTxt(margenA(pGan, x, r.costo).gan, pGan)}` };
     if(v < pBase-0.5) return { k:"subir", cls:"bad", p:pBase, t:`Hoy deja ${pctTxt(r.gHoy,v)}: subir a ${money(pBase)}${baseTxt}${r.ganar!=null?" (para ganar piden "+money(r.ganar)+", no conviene)":""}${zmTxt}` };
     if(r.zm) return { k:"bajar", cls:"warn", p:r.zm.mejor, t:`Bajar a ${money(r.zm.mejor)}: deja más plata que el precio de hoy (corte de ${money(r.zm.corte)})` };
     if(!(+x.vendidas>0) && v > pisoReal*1.1) return { k:"bajar", cls:"warn", p:pisoReal, t:`Publicación sin ventas: para ganar piden ${r.ganar!=null?money(r.ganar):"—"}, debajo del piso; bajar al piso ${money(pisoReal)} (lo más cerca de ganar)` };
