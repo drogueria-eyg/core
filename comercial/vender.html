@@ -852,12 +852,23 @@ function eliminarDraft(id, ev){
    recién ahí borrar. Devuelve null si borró, o el mensaje real del error. */
 async function borrarPresupuesto(id){
   const detalle = e => (e && e.message) ? e.message : String(e);
+  // 0) ANTES DE TOCAR NADA, el estado REAL en Odoo (16/12/2026). La lista o la
+  //    pantalla pueden estar viejas: si mientras tanto el pedido se confirmó,
+  //    el paso 2 de abajo lo cancelaba a la fuerza y lo borraba, con entrega y
+  //    factura colgando (así se perdieron 2 ventas de Ezequiel). Sólo se borra
+  //    un presupuesto (borrador o enviado) o algo ya cancelado; una venta nunca.
+  let est;
+  try{ est=await rpc("sale.order","search_read",[[["id","=",id]]],{fields:["name","state"]}); }
+  catch(e0){ return detalle(e0); }
+  if(!est || !est.length) return null;                       // ya no existe: nada que borrar
+  if(!["draft","sent","cancel"].includes(est[0].state))
+    return "El pedido "+(est[0].name||"")+" ya está CONFIRMADO en Odoo: es una venta, no un presupuesto, y no se borra desde acá. Recargá la pantalla. Si de verdad hay que anularla, pedíselo a administración.";
   // 1) el camino normal: un borrador se borra y listo
   try{ await rpc("sale.order","unlink",[[id]]); return null; }
   catch(e1){
     // 2) las "enviadas" hay que cancelarlas primero
     try{
-      await rpc("sale.order","write",[[id],{state:"cancel"}]);
+      await rpc("sale.order","write",[[id],{state:"cancel"}]);   // (ya verificado arriba: es presupuesto)
       await rpc("sale.order","unlink",[[id]]);
       return null;
     }catch(e2){
