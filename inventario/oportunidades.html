@@ -349,6 +349,7 @@
 <script src="../assets/ofertas-asesor.js?v=20261026"></script>
 <script src="../assets/capa.js?v=20261027"></script>
 <script src="../assets/ofertas-contado.js?v=20261116f"></script>
+<script src="../assets/combos-control.js?v=20261216a"></script>
 <script>
 /* ============ EyG Core · Inventario · Oportunidades y Ofertas ============ */
 const LANG={context:{lang:"es_AR"}};
@@ -359,6 +360,61 @@ const hoy=()=>new Date().toISOString().slice(0,10);
 function masDias(n){ const d=new Date(); d.setDate(d.getDate()+n); return d.toISOString().slice(0,10); }
 function fmtF(s){ if(!s) return ""; const [y,m,d]=String(s).slice(0,10).split("-"); return d+"/"+m; }
 let OPOS=[], ARCH=[], OFERTAS=[], OPORT_STOCK=[], ESTADO={ignora:[],arch:[]}, stockLoading=true, UMBRAL=0.10, SYNC_OF=[];
+// La auditoría vive aparte. Nunca se vuelca sobre la receta ni toca el Motor.
+let cbDiario={};
+function cbResumenHTML(){
+  if(!window.EyGCombos) return '<div class="cbav warn">No se cargó el control de combos. Actualizá la página.</div>';
+  const combos=OFERTAS.filter(o=>EyGCombos.receta(o)&&!o.pausada&&(!o.hasta||o.hasta>=EYG.argToday()));
+  if(!combos.length) return '';
+  const avisos=[];
+  for(const o of combos){
+    const a=cbDiario[o.id], msg=[];
+    if(!a || a.neto!==EyGCombos.cents(o.precio) || a.flags.includes('no_verificado')) msg.push('Verificación diaria pendiente');
+    else{
+      if(a.flags.includes('cobro')) msg.push('Revisar cobro en Odoo');
+      if(a.flags.includes('sin_base')) msg.push('Falta precio de referencia');
+      if(a.flags.includes('porcentaje')) msg.push('Guardado '+EYG.pct(o.desc||0)+' · efectivo '+EYG.pct(a.porcentaje)+' sobre PVP');
+      if(a.flags.includes('mas_caro')) msg.push(money((a.neto-a.lista)/100)+' más caro que por separado');
+      if(a.flags.includes('lista')&&a.lista!==EyGCombos.cents(o.precioAntes)) msg.push('Por separado hoy '+money(a.lista/100));
+      if(a.flags.includes('placa')&&a.url===o.placa) msg.push('Revisar placa');
+    }
+    if(msg.length) avisos.push('<div><b>'+esc(o.codigo)+'</b> · '+esc(msg.join(' · '))+'</div>');
+  }
+  return '<details class="cbavisos" '+(avisos.length?'open':'')+'><summary>Control diario de combos · '+avisos.length+' para revisar de '+combos.length+'</summary>'+avisos.join('')+'</details>';
+}
+function cbEfectivo(){
+  const r=EyGCombos.resumen(rgDraft);
+  if(!r || !(r.base>0)) return '<div class="cbav warn">Falta referencia de Odoo. Revisá la base antes de guardar.</div>';
+  return '<div class="cbav '+(r.caro?'warn':'')+'">Descuento efectivo '+(r.esPvp?'sobre PVP':'sobre lista')+' <b>'+EYG.pct(r.desc)+'</b>'+
+    (r.distinto?' · Al guardar se corregirá el porcentaje sin cambiar los importes.':'')+
+    (r.caro?' · Más caro que comprar por separado.':'')+'</div>';
+}
+async function cbValidar(o,guardar=false){
+  const refs=await EyGCombos.referencias([o],EYG.rpc);
+  const r=EyGCombos.resumen(o,refs);
+  if(!r || !r.base || !r.lista || r.precio!==EyGCombos.cents(o.precio))
+    throw Error('Faltan precios o no coinciden los importes de la receta.');
+  if(guardar){
+    const local=EyGCombos.resumen(rgDraft);
+    if(!local||local.base!==r.base||local.lista!==r.lista) throw Error('Cambió la referencia de Odoo. Volvé a abrir el editor.');
+  }
+  const {sueltos}=await EyGCombos.cotizar(o,refs,EYG.rpc);
+  const efectivo=r.esPvp?r.desc:EyGCombos.pct(r.precio,sueltos);
+  if(r.esPvp && efectivo<0) throw Error('El precio supera el PVP y no corresponde publicar un descuento.');
+  if(efectivo==null) throw Error('Falta una base para verificar el descuento.');
+  if(!guardar){
+    const actual=JSON.parse(await getParam('eyg.ofertas','[]')).find(x=>x.id===o.id);
+    if(!actual||actual.desc!==o.desc||actual.descBase!==o.descBase||actual.precio!==o.precio||JSON.stringify(actual.lineas)!==JSON.stringify(o.lineas)) throw Error('El combo cambió. Actualizá antes de publicar.');
+  }
+  if(!guardar && r.distinto) throw Error('El descuento efectivo es '+EYG.pct(efectivo)+' sobre PVP. Guardá la corrección en el editor antes de publicar.');
+  if(guardar && r.distinto && !confirm('El descuento sobre PVP pasa de '+EYG.pct(o.desc||0)+' a '+EYG.pct(efectivo)+'. Se conservan los importes. ¿Guardar?')) return false;
+  if(sueltos<r.precio && !confirm('Por separado en Odoo cuesta '+money(sueltos/100)+'. El combo cuesta '+money((r.precio-sueltos)/100)+' más. ¿Continuar igualmente?')) return false;
+  if(guardar){
+    o.desc=Math.max(0,efectivo);
+    o.precioAntes=sueltos/100;
+  }
+  return true;
+}
 /* Destino de cada oferta (Farmacias / Instituciones / Ambos) — ver assets/ofertas-canal.js.
    Se calcula en segunda ola: es una lectura pesada de ventas y no tiene por qué demorar la pantalla. */
 let CANAL_T={}, CANAL_V={}, CANAL_C={};
@@ -547,6 +603,7 @@ async function cargar(){
     try{ const dsc=JSON.parse(await getParam("eyg.oportunidades_desc","")||"null"); if(dsc&&dsc.vence!=null) STOCK_DESC=dsc; }catch(e){}
     const ofRaw=await getParam("eyg.ofertas","[]");
     try{ OFERTAS=JSON.parse(ofRaw||"[]"); }catch(e){ OFERTAS=[]; }
+  cbDiario=window.EyGCombos?await EyGCombos.diario(EYG.rpc).catch(()=>({})):{};
     // stock real de los productos de cada oferta/combo → sin stock = "Agotada" (gris acá,
     // invisible en el panel de los comerciales; al reponer stock revive sola)
     try{
@@ -682,6 +739,8 @@ async function placaSubir(kind,id,file){
   if(file.size>5*1024*1024){ toast("La imagen pesa más de 5 MB"); return; }
   toast("Subiendo la placa…");
   try{
+    const combo=kind==="of" && OFERTAS.find(o=>o.id===id);
+    if(combo?.tipo==="combo" && EyGCombos.receta(combo) && !(await cbValidar(combo))) return;
     const ext=file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg";
     const ruta=String(id).replace(/[^a-zA-Z0-9_-]/g,"_")+"-"+Date.now()+"."+ext;
     const sb=EYG.supa().storage.from(PLACAS_BUCKET);
@@ -2363,6 +2422,7 @@ function pcAvisos(){
   Object.entries(PCAV||{}).forEach(([pid,a])=>{ const u=pcPlacaUrl(pid); if(!u||!a.u||u===a.u) m[pid]=Object.assign({},a); });
   Object.entries((PC&&PC.pvp)||{}).forEach(([pid,v])=>{ const t=pcAvisoPvp(pid);
     m[pid]=m[pid]?Object.assign(m[pid],{aviso:m[pid].aviso+" · "+t}):{t:v.t,k:v.k,u:v.u,aviso:t,pvp:true}; });
+  for(const o of OFERTAS){ const a=cbDiario[o.id]; if(o.placa&&a?.url===o.placa&&a.flags.includes("placa")) m[o.id]={...m[o.id],k:"combo",t:o.titulo,u:o.placa,cb:true,aviso:((m[o.id]?.aviso||"")+" Revisar descuento, PVP y cobro de Odoo antes de compartir.").trim()}; }
   return Object.entries(m);
 }
 /* 1/12/2026: pcAviso se llama por CADA fila (331 de la capa + las ofertas) y recalculaba todos los avisos cada vez:
@@ -2484,7 +2544,7 @@ function pintarPlacasCtl(){
       </div>
       <div class="pc-acts">
         <button class="btn sm" onclick="pcSubirNueva('${esc(pid)}')">🖼️ Subir la placa corregida</button>
-        <button class="btn ghost sm" onclick="pcAvisoQuitar('${esc(pid)}')">✓ Ya está bien · quitar el aviso</button>
+        ${a.cb?"" : `<button class="btn ghost sm" onclick="pcAvisoQuitar('${esc(pid)}')">✓ Ya está bien · quitar el aviso</button>`}
       </div></div>`; };
   const cuerpo = !PC ? '<div class="empty">Leyendo el control…</div>' :
     (AL.length? AL.map(fila).join("") : '<div class="empty" style="padding:16px">✓ Todas las placas muestran los precios de hoy.</div>')+
@@ -2535,6 +2595,7 @@ window.pcPlacaBien=async pid=>{
   if(!confirm("¿La placa de «"+String(a.t||pid).slice(0,60)+"» ya muestra los precios de hoy?\n\nSe reactiva la oferta y los precios de este momento pasan a ser los de la placa.")) return;
   toast("Reactivando…");
   try{
+    const cb=OFERTAS.find(o=>o.id===pid); if(cb?.tipo==="combo" && EyGCombos.receta(cb) && !await cbValidar(cb)) return;
     await pcReactivar(pid);
     await pcEditar(C=>{ if(C.ref[pid]) C.ref[pid].f=null; delete C.alertas[pid]; });   // firma nueva en la próxima revisión
     placasCtlCorrer();
@@ -2548,6 +2609,7 @@ window.pcSubirNueva=pid=>{
     if(file.size>5*1024*1024){ toast("La imagen pesa más de 5 MB"); return; }
     toast("Subiendo la placa…");
     try{
+      const cb=OFERTAS.find(o=>o.id===pid); if(cb?.tipo==="combo" && EyGCombos.receta(cb) && !await cbValidar(cb)) return;
       const ext=file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg";
       const base=pid.startsWith("motor:")?("capa-"+pid.slice(6)):pid.replace(/^sync:/,"");
       const ruta=base.replace(/[^a-zA-Z0-9_-]/g,"_")+"-"+Date.now()+"."+ext;
@@ -2856,6 +2918,7 @@ function render(){
       <button class="btn nueva" onclick="rgNueva('desc','top')">＋ Nueva oferta o descuento</button>
     </div>
     ${editorTop}
+  ${cbResumenHTML()}
     <div id="asesorBox">${asesorHTML()}</div>
     ${kpis}
     <div class="toolbar">
@@ -3372,7 +3435,7 @@ function rgComboTotHTML(){
       <div class="b"><span class="k">Costo</span><span class="v" style="color:var(--gris)">${money(T.costo)}</span></div>
       <div class="b"><span class="k">Margen del combo</span><span class="v" style="color:${mrgT==null?"var(--gris)":mrgT<0?"var(--bad)":mrgT<15?"var(--gold)":"var(--ok)"}">${mrgT==null?"—":(mrgT+"%")}</span></div>
       <div class="b"><span class="k">Se pueden armar</span><span class="v">${rgArmables()}</span></div>
-    </div>${rgAvisosHTML()}`;
+    </div>${cbEfectivo()}${rgAvisosHTML()}`;
 }
 /* refresca números, % y totales del combo SIN volver a dibujar los campos; si cambió la forma de
    la tabla (renglones nuevos, apareció un precio de referencia) repinta la ventana entera */
@@ -3401,7 +3464,7 @@ function rgComboFormHTML(){
     <div class="grid4" style="margin-bottom:10px">
       <div class="fld2" style="grid-column:span 2"><label>Nombre del combo</label><input type="text" id="rg-tit" value="${esc(d.titulo||"")}" placeholder="Ej: Combo analgésicos" oninput="rgDraft.titulo=this.value"></div>
       <div class="fld2"><label>Código</label><input type="text" id="rg-cod" value="${esc(d.codigo||"")}" placeholder="CB0001" oninput="rgDraft.codigo=this.value.toUpperCase()"><div class="hint2">se propone solo</div></div>
-      <div class="fld2"><label>Descuento general</label><div class="inpu"><input type="number" id="rg-desc" min="0" max="95" step="any" value="${d.desc||""}" onchange="rgDescGlobal(this.value)"><span class="suf">%</span></div><select id="rg-cbase" style="margin-top:5px;width:100%" onchange="rgSetDescBase(this.value)"><option value="lista" ${d.descBase!=="pvp"?"selected":""}>sobre el precio de lista</option><option value="pvp" ${d.descBase==="pvp"?"selected":""}>sobre el PVP (Alfabeta)</option></select><div class="hint2">${d.descBase==="pvp"?"como los folletos y como se facturan los éticos":"lo que la farmacia pagaría comprando suelto"}</div></div>
+      <div class="fld2"><label>Aplicar a todos</label><div class="inpu"><input type="number" id="rg-desc" min="0" max="95" step="any" value="${d.desc||""}" onchange="rgDescGlobal(this.value)"><span class="suf">%</span></div><select id="rg-cbase" style="margin-top:5px;width:100%" onchange="rgSetDescBase(this.value)"><option value="lista" ${d.descBase!=="pvp"?"selected":""}>sobre el precio de lista</option><option value="pvp" ${d.descBase==="pvp"?"selected":""}>sobre el PVP (Alfabeta)</option></select><div class="hint2">${d.descBase==="pvp"?"El efectivo se calcula abajo según las cantidades.":"lo que la farmacia pagaría comprando suelto"}</div></div>
     </div>
     <div class="fld2" style="margin-bottom:6px"><label>Productos del combo</label>
       <input type="text" id="rg-cbusq" placeholder="Buscar por nombre o SKU… (ej.: ibuprofeno susp)" value="${esc(rgBusqQ)}" oninput="rgBusqQ=this.value;rgBuscar(this.value)" autocomplete="off">${results}
@@ -4018,7 +4081,8 @@ window.rgGuardarCombo=async()=>{
   // el IVA mezclado ya no frena nada: cada renglón va a la factura con su propio impuesto
   const bajoCosto=ls.filter(l=>(l.precio||0)>0 && (l.costoEf||0)>0 && l.precio<l.costoEf);
   if(bajoCosto.length && !confirm("Hay "+bajoCosto.length+" producto(s) por debajo del costo:\n\n"+bajoCosto.map(l=>"· "+l.nombre+": "+money(l.precio)+" contra "+money(l.costoEf)+" de costo").join("\n")+"\n\n¿Lo creás igual?")) return;
-  const btn=document.querySelector(".acts2 .ok"); if(btn){ btn.disabled=true; btn.textContent="Guardando…"; }
+  const btn=document.querySelector('.acts2 .ok[onclick*="rgGuardarCombo"]'); if(btn){ btn.disabled=true; btn.textContent="Guardando…"; }
+  const captura=()=>JSON.stringify([rgDraft,document.getElementById("rg-hasta")?.value]); const inicio=captura();
   try{
     /* El código identifica al combo, no a un producto: no se crea nada en Odoo. Igual se
        chequea que no choque con un código del catálogo, para que nadie lo confunda al
@@ -4090,16 +4154,24 @@ window.rgGuardarCombo=async()=>{
       nota:(d.nota||"").trim(),
       creada:d.creada||new Date().toISOString().slice(0,19).replace("T"," ")
     };
+    if(!await cbValidar(clean,true)) return;
+    const actuales=JSON.parse(await getParam("eyg.ofertas","[]"));
+    const pos=actuales.findIndex(x=>x.id===clean.id), prev=OFERTAS.find(x=>x.id===clean.id);
+    const firma=x=>JSON.stringify(x,(k,v)=>k.startsWith("_")?undefined:v);
+    if(inicio!==captura()||firma(actuales[pos])!==firma(prev)||actuales.some(x=>x.id!==clean.id&&x.codigo===codigo)) throw Error("Hubo cambios mientras se validaba. Revisá los datos y volvé a guardar.");
+    if(pos>=0) actuales[pos]=clean; else actuales.push(clean);
+    await setParam("eyg.ofertas",JSON.stringify(actuales));
+    delete cbDiario[clean.id];
     const i=OFERTAS.findIndex(o=>o.id===clean.id);
     if(i>=0) OFERTAS[i]=clean; else OFERTAS.push(clean);
-    await setParam("eyg.ofertas", JSON.stringify(OFERTAS.filter(o=>o.tipo).map(o=>{const c={...o};delete c._venc;delete c._cat;delete c._agotada;return c;})));
+
     rgDraft=null; edwinPintar();
     toast("Combo "+codigo+" guardado ✓ — se arman "+armables+" con el stock de hoy", true);
     render();
   }catch(e){
     if(btn){btn.disabled=false;btn.textContent="Guardar el combo";}
     toast("Error guardando el combo: "+e.message);
-  }
+  }finally{ if(btn){btn.disabled=false;btn.textContent=d._edit?"Guardar cambios":"Guardar el combo";} }
 };
 /* Pausar / reanudar: la pantalla cambia AL INSTANTE y el guardado sigue por detrás (guardar,
    recalcular el precio y actualizar las listas de instituciones son ~15 s de viajes a Odoo, y
@@ -4123,8 +4195,9 @@ window.rgPausar=id=>{
 /* Pausar un COMBO. Un combo pausado no desaparece de acá —se ve gris, con su chip— pero
    deja de salir en la tarjeta de las comerciales, en el Inicio y en la tienda. Sirve para
    dejarlo armado y revisado antes de soltarlo. */
-window.rgPausarCombo=id=>{
+window.rgPausarCombo=async id=>{
   const o=OFERTAS.find(x=>x.id===id); if(!o || RG_GUARDANDO.has(id)) return;
+  if(o.pausada && o.tipo==="combo" && EyGCombos.receta(o)){ try{if(!(await cbValidar(o))) return;}catch(e){toast(e.message);return;} }
   if(o.pausada && pcAlerta(id)){ pcPlacaBien(id); return; }
   o.pausada=!o.pausada; RG_GUARDANDO.add(id);
   if(!rgDraft) render();

@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="../assets/core.css?v=85">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="../assets/core.js?v=135"></script>
+<script src="../assets/combos-control.js?v=20261216a"></script>
 <script src="../assets/presupuesto.js?v=2"></script>
 <script src="../assets/ofertas-canal.js?v=20261014"></script>
 <style>
@@ -1645,6 +1646,7 @@ async function ctEnviarAPagar(modo){
     else if(CT.esp) vals.tag_ids=[[4,CT.esp]];
     if(ST.order.origin!==undefined && String(ST.order.origin||"").indexOf(CT_ORIGEN)!==0) vals.origin=CT_ORIGEN+(ST.order.origin?" · "+ST.order.origin:"");
     if(Object.keys(vals).length) await rpc("sale.order","write",[[ST.order.id],vals],{context:ES});
+    await verificarCombosOdoo();
     await rpc("sale.order","action_confirm",[[ST.order.id]],{context:ES});
     await copiarEntregaAlRemito(ST.order.id);
     const [o]=await rpc("sale.order","read",[[ST.order.id]],{fields:["name","amount_total","state"],context:ES});
@@ -2440,6 +2442,8 @@ async function cargarCombos(){
       c.lineas.forEach(l=>{ const d=Math.floor((disp[l.id]!=null?disp[l.id]:0)/(l.qty||1)); arm=(arm==null)?d:Math.min(arm,d); });
       c.armables=(arm==null?0:Math.max(0,arm));
     });
+    if(!window.EyGCombos) throw Error("Actualizá la página para verificar los combos");
+    await EyGCombos.presentar(todos,rpc);
     ST.combosDef=todos;
   }catch(e){ ST.combosDef=[]; }
 }
@@ -2466,7 +2470,7 @@ function quitarCombo(cod){ delete ST.combos[cod]; renderGrid(); marcarDirty(); r
 // y se imprime en la tarjeta. Y uno anidado adentro de otro rompe el archivo entero.
 function cardCombo(c){
   const n=ST.combos[c.codigo]||0;
-  const ahorro=(c.precioAntes>c.precio)?EYG.pctDe(c.precio,c.precioAntes):0;
+  const ahorro=c._cbPct||0;
   const det=c.lineas.map(l=>l.qty+" × "+String(l.nombre||"").split(" (")[0].replace(/^\[[^\]]*\]\s*/,"")).join(" · ");
   return `<div class="card combo${n?" on":""}">
     <div class="cb-tag">🎁 COMBO · ${esc(c.codigo)}</div>
@@ -2476,8 +2480,9 @@ function cardCombo(c){
       : ""}
     ${c.placa?"":`<div class="cb-det">${esc(det)}</div>`}
     ${c.nota?`<div class="cb-nota">${esc(c.nota)}</div>`:""}
+      ${c._cbAviso?'<div class="cb-nota">'+esc(c._cbAviso)+'</div>':""}
     <div class="cb-pie">
-      <div><div class="cb-pr">${money(c.precio)}</div>${ahorro>0?`<div class="cb-ah" title="contra lo que pagaria comprando los productos sueltos">−${EYG.pct(ahorro)} vs. suelto</div>`:""}</div>
+      <div><div class="cb-pr">${money(c.precio)}</div>${ahorro>0?`<div class="cb-ah" title="Descuento efectivo del combo">−${EYG.pct(ahorro)} sobre ${c.descBase==="pvp"?"PVP":"lista"}</div>`:""}</div>
       <div class="cb-st">${c.armables>0?("se arman "+c.armables):"<b>sin stock</b>"}</div>
     </div>
     ${c.armables>0 ? (n
@@ -2500,11 +2505,26 @@ function renderCombos(){
     : '<div class="vacio">No hay combos activos. Se arman en <b>Oportunidades y Ofertas</b>.</div>';
 }
 
+// Verificar las líneas efectivas del presupuesto inmediatamente antes de confirmar.
+async function verificarCombosOdoo(){
+  if(!nCombos()&&!Object.keys(ST.comboLines||{}).length) return;
+  if(ST.syncing||ST.dirty) throw Error('Esperá que termine de sincronizar el pedido.');
+  const pedido=ST.order.id, objetivo=JSON.stringify(ST.combos);
+  const [raw,rows]=await Promise.all([
+    rpc('ir.config_parameter','get_param',['eyg.ofertas']),
+    rpc('sale.order.line','search_read',[[['order_id','=',pedido],['name','ilike','Combo CB'],['display_type','=',false]]],
+      {fields:['name','product_id','product_uom_qty','price_total','price_subtotal'],context:ES})
+  ]);
+  const defs=JSON.parse(raw||'[]').filter(o=>EyGCombos.receta(o)&&!o.pausada&&(!o.hasta||o.hasta>=EYG.argToday()));
+  if(ST.order.id!==pedido||ST.dirty||ST.syncing||JSON.stringify(ST.combos)!==objetivo) throw Error('El pedido cambió durante la validación.');
+  EyGCombos.validarPedido(rows,defs,ST.combos);
+}
 /* ---- el pedido: los renglones del combo en Odoo ----
    Se rehacen enteros cada vez que cambia la cantidad de combos: es poco y evita cualquier
    deriva entre lo que muestra el carrito y lo que tiene el pedido. */
 async function syncCombos(){
   if(!ST.order) return;
+  if(nCombos()&&!window.EyGCombos) throw Error("Falta la validación de combos");
   ST.comboLines=ST.comboLines||{};
   const quiero=Object.keys(ST.combos).filter(c=>ST.combos[c]>0);
   const hay=Object.keys(ST.comboLines);
@@ -2538,32 +2558,17 @@ async function syncCombos(){
     for(const l of ls){
       if(l.display_type) continue;
       const def=porPid[l.product_id&&l.product_id[0]]; if(!def) continue;
-      /* EL DESCUENTO SE SACA DEL PRECIO POR UNIDAD, y Odoo guarda el campo con 4 DECIMALES
-         (verificado: escribir 70,00001 queda en 70, y el escalón siguiente mueve el subtotal
-         6 centavos). O sea que el % no tiene resolución para clavar un total arbitrario.
-         Por eso lo que el combo promete es EL DESCUENTO, no el total: con 1 combo el pedido
-         da exacto el precio del folleto, y con varios el total es el que sale de aplicar ese
-         mismo % — como cualquier otra venta de Odoo. Dos combos del folleto dan $96.164,42 en
-         vez de $96.164,40: dos centavos de redondeo, no un precio distinto. */
-      const base=l.price_unit||0;
-      const d=(base>0 && def.precio<base) ? Math.round((1-def.precio/base)*100*1e4)/1e4 : 0;
+      const vals=EyGCombos.valores(def,l.price_unit||0);
       const primera = String(l.name||"").split(String.fromCharCode(10))[0];
-      /* PRECIO DIRECTO (22/10/2026): el renglón que el folleto muestra SIN descuento ("–") va con
-         su precio unitario tal cual y la columna en cero. Hacerlo con descuento no siempre cierra:
-         Amoxicilina a $950 sobre $1.090, 20 unidades, da $19.000,01 o $18.999,99 con cualquier %
-         de 4 decimales; a precio directo da $19.000,00 justo. */
-      const vals = def.directo ? {price_unit:def.precio, discount:0} : {discount:d};
       await rpc("sale.order.line","write",[[l.id],Object.assign(vals,{name:primera+String.fromCharCode(10)+COMBO_MARCA+cod})],{context:ES});
     }
     ST.comboLines[cod]={veces, ids:nuevos};
     /* CONTROL AL CENTAVO: lo que quedo en el pedido contra lo que promete el combo. Si no
        cierra se avisa — lo que mostramos y lo que se factura tienen que ser el mismo numero. */
     try{
-      const ver=await rpc("sale.order.line","read",[nuevos,["display_type","price_subtotal"]],{context:ES});
-      const dio=EYG.r2(ver.filter(x=>!x.display_type).reduce((a,x)=>a+(x.price_subtotal||0),0));
-      const debe=EYG.r2(EYG.r2(c.precio)*veces);
-      if(Math.abs(dio-debe)>0.009) toast("Ojo: el pedido dio "+money(dio)+" y el combo "+money(debe));
-    }catch(e){}
+      const ver=await rpc("sale.order.line","read",[nuevos,["display_type","name","product_id","product_uom_qty","price_total","price_subtotal"]],{context:ES});
+      EyGCombos.validarPedido(ver,[c],{[cod]:veces});
+    }catch(e){ toast("Revisá "+cod+" en Odoo. "+(e.message||e)); }
   }
 }
 
@@ -2606,6 +2611,7 @@ async function refrescarLineas(){
   ST.amount={untaxed:o.amount_untaxed||0, total:o.amount_total||0};
   const ids=o.order_line||[];
   ST.lines={};
+  if(!ids.length){ ST.comboLines={}; ST.combos={}; }
   if(ids.length){
     const ls=await rpc("sale.order.line","read",[ids],{fields:["id","product_id","product_uom_qty","price_unit","discount","price_subtotal","name","tax_id","display_type"],context:ES});
     /* LOS RENGLONES DE COMBO SE APARTAN. Si entraran a ST.lines pasarían tres cosas malas: el
@@ -2616,7 +2622,7 @@ async function refrescarLineas(){
     ST.comboLines={}; const _cbQ={};
     const _nota=l=>{ if(l.display_type!=="line_note") return null;
       const t=String(l.name||"").trim();
-      const c=(ST.combosDef||[]).find(x=>t.indexOf(x.titulo)===0); return c?c.codigo:null; };
+    const c=(ST.combosDef||[]).filter(x=>t===x.titulo.trim()||t.startsWith(x.titulo+"  ·  ")).sort((a,b)=>b.titulo.length-a.titulo.length)[0]; return c?c.codigo:null; };
     ls.forEach(l=>{
       const cod = l.display_type ? _nota(l) : comboDeLinea(l.name);
       if(cod){ (ST.comboLines[cod]=ST.comboLines[cod]||{veces:0, ids:[]}).ids.push(l.id);
@@ -3052,6 +3058,7 @@ async function doConfirmar(proforma){
     catch(e){ toast("No pude marcarlo como proforma: "+(e.message||"")); ST.view="venta"; render(); return; }
   }
   try{
+    await verificarCombosOdoo();
     await rpc("sale.order","action_confirm",[[ST.order.id]],{context:ES});
     await copiarEntregaAlRemito(ST.order.id);   // los remitos recién nacen acá: se les pone la indicación
     ST.proforma=!!proforma;

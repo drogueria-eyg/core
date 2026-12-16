@@ -14,6 +14,7 @@
 <script src="../assets/core.js?v=135"></script>
 <script src="../assets/presupuesto.js?v=2"></script>
 <script src="../assets/ofertas-canal.js?v=20261014"></script>
+<script src="../assets/combos-control.js?v=20261216a"></script>
 <style>
   :root{
     --teal:#048782; --teal-deep:#04635F; --teal-med:#0AA89F; --aqua:#5FC8BF;
@@ -3454,11 +3455,12 @@ const fFecha=s=>{const p=String(s||"").slice(0,10).split("-"); return p.length==
 // Vencimiento de producto: se muestra MM/AAAA (los lotes de farma usan mes/año; el día es 01).
 const fVenc=s=>{const p=String(s||"").slice(0,10).split("-"); return p.length===3?p[1]+"/"+p[0]:"";};
 const ofItems=o=>(o.items||[]).map(i=>i.nombre).filter(Boolean).join(" + ");
-// Combos externos al portal: respetar el descuento comercial declarado sobre PVP.
-// Sólo presentación; no recalcula ni modifica precios, líneas o reglas del Motor.
-const ofComboPvp=o=>o.tipo==="combo" && o.descBase==="pvp" && Number.isFinite(Number(o.desc)) && Number(o.desc)>0 && Number(o.desc)<=100;
-const ofDesc=o=>ofComboPvp(o)?Number(o.desc):((o.precioAntes>0&&o.precioAntes>o.precio)?EYG.pctDe(o.precio,o.precioAntes):0);
-const ofDescTxt=o=>EYG.pct(ofDesc(o))+(ofComboPvp(o)?" sobre PVP":"");
+// Recetas: comparar cada total con su propia base, sin mezclar lista y PVP.
+const esRecetaPanel=o=>o.tipo==="combo" && o.receta && o.lineas?.length>0;
+const ofAntes=o=>esRecetaPanel(o)?(o._cbBase||0):o.precioAntes;
+const ofComboPvp=o=>o.tipo==="combo" && o.descBase==="pvp" && (esRecetaPanel(o)?o._cbPct>0:Number(o.desc)>0 && Number(o.desc)<=100);
+const ofDesc=o=>esRecetaPanel(o)?(o._cbPct||0):ofComboPvp(o)?Number(o.desc):((o.precioAntes>0&&o.precioAntes>o.precio)?EYG.pctDe(o.precio,o.precioAntes):0);
+const ofDescTxt=o=>EYG.pct(ofDesc(o))+(ofComboPvp(o)?" sobre PVP":esRecetaPanel(o)?" sobre lista":"");
 const ofMeta=o=>o.metaClientes>0?o.metaClientes:OF_META_CLIENTES;
 // Inicio de la ventana de conteo = timestamp EXACTO de publicación (no las 00:00 del día),
 // para no contar compras de rutina hechas antes de que la oferta existiera. Devuelve
@@ -3529,8 +3531,8 @@ function ofertaMsg(o){
     if(o._alcance) L.push(o._alcance);
     if(o._off)     L.push("*"+o._off+"*");
   }else{
-    L.push(o.precioAntes>o.precio
-      ? "~"+money(o.precioAntes)+"~ → *"+money(o.precio)+"*"+(off?" (−"+ofDescTxt(o)+")":"")
+    L.push(ofAntes(o)>o.precio
+      ? "~"+money(ofAntes(o))+"~ → *"+money(o.precio)+"*"+(off?" (−"+ofDescTxt(o)+")":"")
       : "*"+money(o.precio)+"*"+(ofComboPvp(o)?" (−"+ofDescTxt(o)+")":""));
   }
   if(o._esc && o._esc.length>1) o._esc.slice(1).forEach(t=>L.push("Llevando "+t.q+" o más: *"+money(t.p)+"* c/u"));
@@ -3662,7 +3664,8 @@ function ofCardHTML(o, hot){
       ${o.placa?`<img class="of-placa" src="${esc(o.placa)}" alt="Placa de la oferta" loading="lazy" onclick="ofVerPlaca('${(o.id||'').replace(/'/g,'')}')" title="Ver la placa">`:''}
       <div class="of-top"><span class="of-name">${esc(tit)}</span>${badge}</div>
       <div class="of-prod">${o._info?esc(o._alcance||'Descuento en la categoría'):((items&&items!==tit)?esc(items):'&nbsp;')}</div>
-      <div class="of-price">${o._info?`<span class="of-new" style="font-size:14px">🏷️ Descuento aplicado</span>`:`${o.precioAntes>o.precio?`<span class="of-old">${money(o.precioAntes)}</span>`:''}<span class="of-new">${money(o.precio)}</span>`}</div>
+      <div class="of-price">${o._info?`<span class="of-new" style="font-size:14px">🏷️ Descuento aplicado</span>`:`${ofAntes(o)>o.precio?`<span class="of-old">${money(ofAntes(o))}</span>`:''}<span class="of-new">${money(o.precio)}</span>`}</div>
+      ${o._cbAviso?'<div style="color:#953b15;font-weight:700">'+esc(o._cbAviso)+'</div>':""}
       ${ofSugHTML(o)}
       <div class="of-extra">${(o.stock>0||o.nota)?`${o.stock>0?'📦 '+o.stock+' disp.':''}${(o.stock>0&&o.nota)?' · ':''}${o.nota?'📝 '+esc(o.nota):''}`:'&nbsp;'}</div>
       ${o._info?'':`<div class="of-bar"><i style="width:${pct}%"></i></div>`}
@@ -3688,7 +3691,8 @@ function ofFilaHTML(o){
   const esc2=(o._esc&&o._esc.length>1)?`<div class="ofc-esc">${o._esc.slice(1).map(t=>"desde "+t.q+": "+money(t.p)).join(" · ")}</div>`:"";
   return `<div class="ofc-fila"><div class="ofc-ico">${ico}</div>
     <div class="ofc-main"><div class="ofc-tit">${esc(tit)}</div><div class="ofc-sub">${DESTACADAS.has(o.id)?"📌 ":""}${ofTipoTxt(o)}${(o._motor&&!(o._stock>0))?' · <b style="color:#b0322f">sin stock</b>':""} · ${vig}${ofDestTxt(o)?" · "+ofDestTxt(o).replace(/<[^>]+>/g,""):""}</div>${esc2}</div>
-    <div class="ofc-precio">${o.precioAntes>o.precio?`<span class="ofc-old">${money(o.precioAntes)}</span>`:""}<b>${money(o.precio)}</b>${off?`<span class="ofc-off">−${ofDescTxt(o)}</span>`:""}</div>
+    <div class="ofc-precio">${ofAntes(o)>o.precio?`<span class="ofc-old">${money(ofAntes(o))}</span>`:""}<b>${money(o.precio)}</b>${off?`<span class="ofc-off">−${ofDescTxt(o)}</span>`:""}</div>
+      ${o._cbAviso?'<div style="color:#953b15;font-weight:700">'+esc(o._cbAviso)+'</div>':""}
     <a class="ofc-wa" href="https://api.whatsapp.com/send?text=${encodeURIComponent(ofertaMsg(o))}" target="_blank" rel="noopener" onclick="${o.placa?`return ofCompartirPlaca(event,'${id}')`:`confirmarCompartir('${id}')`}">Compartir</a></div>`;
 }
 function ofertasHTML(){
@@ -4111,6 +4115,7 @@ async function cargarOfertas(ids){
     const todasProp=(JSON.parse(rawOf||"[]")||[]).filter(o=>o && o.id);
     // un combo pausado deja de salir en la tarjeta (sigue puntuando lo ya vendido)
     const propias=todasProp.filter(o=>vigente(o) && !o.pausada);
+    if(window.EyGCombos) await EyGCombos.presentar(propias,rpc);
     // productos (variantes) ya cubiertos por una oferta confirmada, para no duplicar
     const propiaPids=new Set(propias.flatMap(o=>(o.items||[]).map(i=>i.id)));
     // las de sync nacen activas: alcanza con que no estén pausadas.
