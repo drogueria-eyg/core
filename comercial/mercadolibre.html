@@ -127,6 +127,10 @@
      fila van en su propio renglón debajo del título; un texto largo NO va en una píldora redonda sino
      en un recuadro de esquinas suaves; el lápiz de la regla queda a la derecha de su texto. */
   .tags{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 1px}
+  /* Publicidad (17/12/2026) */
+  table.t.pubads{font-size:12.5px} table.t.pubads td,table.t.pubads th{padding:8px 7px} table.t.pubads td.tit{min-width:190px;max-width:280px}
+  table.t.pubads td.mot{font-size:12px;color:var(--gris);max-width:330px} .barraTope{height:8px;border-radius:99px;background:#EEF2F1;overflow:hidden;margin-top:6px}
+  .barraTope>i{display:block;height:100%;background:var(--teal)} .barraTope>i.bad{background:var(--bad)}
   .tags .pill{margin:0} .tags:empty{display:none}
   table.t.comp td.rec .pill,table.t.comp td.co .pill,table.t.vinc td.est .pill{border-radius:7px;white-space:normal;text-align:left}
   table.t.comp td.rec .pill{display:block;padding:5px 9px;line-height:1.45;font-weight:700}
@@ -961,7 +965,7 @@ function costoPeriodo(){
 function pintar(){
   const cap = document.getElementById("cap"); if(!cap) return;
   const R = rango();
-  const tabs = [["tablero","● En vivo","Ventas de hoy, qué hay que despachar y cuándo, lo despachado y la reputación: se actualiza solo cada minuto"],["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"],["comp","Competencia","Contra quién compite cada publicación de catálogo, a qué precio se gana y si ese precio deja el margen mínimo"],["motor","Motor de precios","Piso, objetivo y lista de cada publicación según su rol, y qué haría el motor (por ahora sólo sugiere)"],["vinc","Productos ↔ Odoo","Qué producto de Odoo vende cada publicación y cuántas unidades salen por venta: la base del costo y de las automatizaciones"],["vit","Depósito Vit","La mercadería de ML en su estantería aparte: stock, costos propios y ventas descontadas, sin tocar la droguería"]];
+  const tabs = [["tablero","● En vivo","Ventas de hoy, qué hay que despachar y cuándo, lo despachado y la reputación: se actualiza solo cada minuto"],["resumen","Resumen","Ventas menos todo lo que se va, hasta la ganancia del período"],["ventas","Ventas","Cada venta con lo que descontó Mercado Libre y lo que nos queda"],["pubs","Publicaciones","Cada publicación: qué vendió, cuánto costó y cuánto ganó"],["comp","Competencia","Contra quién compite cada publicación de catálogo, a qué precio se gana y si ese precio deja el margen mínimo"],["motor","Motor de precios","Piso, objetivo y lista de cada publicación según su rol, y qué haría el motor (por ahora sólo sugiere)"],["pub","Publicidad","Motor de publicidad: qué anuncios pausar, mover o activar según el margen de cada publicación, y el presupuesto de cada campaña"],["vinc","Productos ↔ Odoo","Qué producto de Odoo vende cada publicación y cuántas unidades salen por venta: la base del costo y de las automatizaciones"],["vit","Depósito Vit","La mercadería de ML en su estantería aparte: stock, costos propios y ventas descontadas, sin tocar la droguería"]];
   cap.innerHTML = `
     <div class="barra">
       <select id="per" title="Qué período mirar. Los números de Mercado Libre se cuentan por fecha de la venta (hora de Argentina).">
@@ -984,13 +988,75 @@ function pintar(){
   if(ST.tab==="vinc"){ pintarVinc(cu); return; }   // no depende del período
   if(ST.tab==="vit"){ pintarVit(cu); return; }     // Depósito Vit: tampoco
   if(ST.tab==="comp"){ pintarComp(cu); return; }   // tampoco: es la foto de ahora
-  if(ST.tab==="motor"){ pintarMotor(cu); return; }  // la foto de ahora; usa el período cargado sólo para el margen real
+  if(ST.tab==="motor"){ pintarMotor(cu); return; }
+  if(ST.tab==="pub"){ cap.querySelectorAll("#per,.rango,#refrescar,#soloAct").forEach(x=>x.style.display="none"); pintarPub(cu); return; }   // foto de ahora de Mercado Ads  // la foto de ahora; usa el período cargado sólo para el margen real
   if(D.cargando){ cu.innerHTML = `<div class="spin"></div><p class="cargando">Trayendo los números de Mercado Libre (${esc(R.label)})…</p>`; return; }
   if(D.err){ cu.innerHTML = `<div class="nota aviso"><b>No pude traer los datos de Mercado Libre.</b> ${esc(D.err)}</div>`; return; }
   if(!D.g){ cu.innerHTML = `<div class="spin"></div>`; return; }
   if(ST.tab==="resumen") pintarResumen(cu, R);
   else if(ST.tab==="ventas") pintarVentas(cu, R);
   else pintarPubs(cu, R);
+}
+
+/* ---------------- Publicidad (motor de publicidad, 17/12/2026) ----------------
+   Diego: «armemos el motor de publicidad como hicimos con Rosaint que activa y desactiva y sugiere presupuestos y acos».
+   Datos: ml-eyg › ads_analisis (Mercado Ads con el token de EyG + margen de hoy del motor de precios). SÓLO DECIDE:
+   Mercado Libre no deja cambiar la publicidad por API a esta app; los cambios se hacen en el panel de Mercado Ads
+   y quedan anotados en ml_ads_bitacora. La publicidad NO entra al motor de precios. */
+const PUB_REC = { pausar:["Pausar","bad"], mover:["Mover de campaña","warn"], vigilar:["Vigilar","warn"], revisar:["Revisar","warn"], activar:["Activar","ok"], mantener:["Mantener","ok"], excluido:["Afuera","neu"], sin_publicidad:["Sin publicidad","neu"] };
+async function leerPub(){ try{ D.pub = await fnEyg("ads_analisis"); D.pubErr = null; }catch(e){ D.pub = null; D.pubErr = String(e.message||e); } }
+function pintarPub(cu){
+  if(D.pub===undefined || (D.pub===null && !D.pubErr)){ D.pub = null; cu.innerHTML = `<div class="spin"></div><p class="cargando">Leyendo Mercado Ads y el margen de cada publicación (tarda unos 30 segundos)…</p>`; leerPub().then(()=>{ if(ST.tab==="pub") pintar(); }); return; }
+  if(D.pubErr){ cu.innerHTML = `<div class="nota aviso"><b>No pude leer la publicidad.</b> ${esc(D.pubErr)} <button class="btn" id="pubOtra">Probar de nuevo</button></div>`; document.getElementById("pubOtra").onclick=()=>{ D.pub=undefined; D.pubErr=null; pintar(); }; return; }
+  const A = D.pub, R = A.reglas, P = A.presupuesto, F = A.filas;
+  ST.fAd = ST.fAd || "accion";
+  const FL = { accion:r=>!["sin_publicidad","excluido","mantener"].includes(r.recomendacion), pausar:r=>r.recomendacion==="pausar", mover:r=>r.recomendacion==="mover", activar:r=>r.recomendacion==="activar", mantener:r=>r.recomendacion==="mantener"||r.recomendacion==="vigilar", con:r=>r.gasto30>0, todas:()=>true };
+  const cnt = k=>F.filter(FL[k]).length, L = F.filter(FL[ST.fAd]||FL.todas);
+  const iva = v=>money(Math.round(v*1.21));
+  const pctTope = Math.min(100, Math.round(P.gasto_mes_sin_iva/P.tope_mes_sin_iva*100));
+  const kpi=(k,lb,v,sub,cl)=>`<div class="kpi" ${k?`data-f="${k}"`:""}><div class="lb">${lb}</div><div class="vl ${cl||""}">${v}</div><div class="sub">${sub}</div></div>`;
+  const n1 = v=>(+v||0).toLocaleString("es-AR",{maximumFractionDigits:1});
+  const camp = A.campanas.map(c=>`<tr><td><b>${esc(c.nombre||"(sin nombre) "+c.id)}</b><div class="tags"><span class="pill ${c.estado==="active"?"ok":"neu"}">${c.estado==="active"?"Activa":"Pausada"}</span>${c.franja!=null?`<span class="pill neu">propia</span>`:`<span class="pill warn" title="Mercado Libre agrega y saca anuncios solo">automática</span>`}</div></td>
+      <td class="n">${n1(c.acos_obj)} %<div class="sub">ROAS ${n1(c.roas_obj)}</div></td><td class="n">${money(c.presupuesto)}<div class="sub">por día</div></td>
+      <td class="n">${money(c.gasto7)}<div class="sub">ACOS ${n1(c.acos7)} % · ${c.u7} ventas</div></td><td class="n">${money(c.gasto30)}<div class="sub">ACOS ${n1(c.acos30)} % · ${c.u30} ventas</div></td></tr>`).join("");
+  const sug = P.sugerido.map(s=>`<tr><td><b>${esc(s.campana)}</b><div class="tags">${s.existe?`<span class="pill ok">creada</span>`:`<span class="pill warn">falta crearla</span>`}</div></td><td class="n">${n1(s.acos)} %<div class="sub">ROAS ${n1(s.roas)} fijo</div></td>
+      <td class="n">${money(s.presupuesto)}<div class="sub">por día${s.presupuesto!==s.presupuesto_pleno?` · desde el 1/1: ${money(s.presupuesto_pleno)}`:""}</div></td>
+      <td>${F.filter(r=>r.franja===s.campana&&["activar","mover","mantener","vigilar"].includes(r.recomendacion)).length} publicaciones van acá</td></tr>`).join("");
+  const fila = r=>{ const [t,cl]=PUB_REC[r.recomendacion]||[r.recomendacion,"neu"];
+    return `<tr><td class="tit"><a href="https://articulo.mercadolibre.com.ar/${r.item_id.replace("MLA","MLA-")}" target="_blank" rel="noopener">${esc(r.titulo)}</a><div class="sub">${r.item_id}${r.stock!=null?` · stock ${r.stock}`:""}${r.estado_pub&&r.estado_pub!=="active"?` · ${esc(r.estado_pub)}`:""}</div></td>
+      <td><span class="pill ${cl}">${t}</span><div class="mot">${esc(r.motivo||"")}</div></td>
+      <td class="n">${money(r.precio)}</td><td class="n">${r.margen!=null?n1(r.margen)+" %":"—"}<div class="sub">${r.techo!=null?"techo ACOS "+n1(r.techo)+" %":""}</div></td>
+      <td>${esc(r.campana||(r.anuncio?"campaña "+(r.campana_id||""):"—"))}${r.franja?`<div class="sub">va en «${esc(r.franja)}»</div>`:""}</td>
+      <td class="n">${r.gasto30?money(r.gasto30):"—"}<div class="sub">${r.gasto30?`ACOS ${n1(r.acos30)} % · ${r.u30} por anuncio · ${r.org30} orgánicas`:""}</div></td>
+      <td class="n">${r.gan_venta_ads!=null?money(r.gan_venta_ads):"—"}<div class="sub">${r.gan_venta!=null?"sin anuncio "+money(r.gan_venta):""}</div></td></tr>`; };
+  const bit = (A.bitacora||[]).slice(0,30).map(b=>`<tr><td>${new Date(b.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</td><td>${esc(b.accion)}</td><td>${esc(b.item_id||b.campaign_id||"")}</td><td class="mot">${esc(b.motivo||"")}</td><td>${esc(b.resultado||"")}</td></tr>`).join("");
+  cu.innerHTML = `
+    <div class="nota"><b>Motor de publicidad.</b> Decide qué anuncios pausar, mover o activar y con cuánto presupuesto. <b>No toca precios:</b> la publicidad no entra en el motor de precios.
+      Regla: una venta que llega por un anuncio tiene que dejar al menos <b>${R.minimo} %</b>, contando el IVA de la publicidad (la cuenta no está inscripta: no se recupera). Por eso el <b>techo de ACOS</b> de cada publicación es (margen de hoy − ${R.minimo}) ÷ 1,21.
+      Campañas propias con ACOS fijo: <b>${R.franjas.map(x=>`«${esc(x.nombre)}» para márgenes de ${x.margen_min} % o más`).join("</b> y <b>")}</b>. Con menos de ${R.franjas.at(-1).margen_min} % de margen no hay publicidad.
+      Tope: <b>${money(P.tope_mes_con_iva)} por mes con IVA</b>. Mercado Libre no deja cambiar la publicidad desde el sistema: los cambios se hacen en el panel de Mercado Ads y quedan anotados abajo.
+      Foto de ${new Date(A.ts).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}. <button class="btn" id="pubOtra" style="padding:3px 10px;font-size:12px">↻ Leer de nuevo</button></div>
+    <div class="kpis" style="margin-bottom:16px">
+      ${kpi("","Gastado este mes", iva(P.gasto_mes_sin_iva), `con IVA · ${pctTope} % del tope · al ritmo de hoy cierra en ${iva(P.proyeccion_mes_sin_iva)}<div class="barraTope"><i class="${P.gasto_mes_sin_iva>P.tope_mes_sin_iva?"bad":""}" style="width:${pctTope}%"></i></div>`, P.proyeccion_mes_sin_iva>P.tope_mes_sin_iva?"neg":"")}
+      ${kpi("pausar","Pausar", cnt("pausar"), "gastan sin dejar el 10 %", cnt("pausar")?"neg":"")}
+      ${kpi("mover","Mover", cnt("mover"), "a la campaña de su margen")}
+      ${kpi("activar","Para activar", cnt("activar"), "margen que alcanza", "t")}
+      ${kpi("mantener","Bien", cnt("mantener"), "dentro del techo")}
+    </div>
+    <div class="card" style="margin-bottom:14px"><h3 style="margin:12px 14px 4px;font-size:14px">Campañas de hoy</h3><div class="tw"><table class="t pubads">
+      <thead><tr><th>Campaña</th><th class="n">ACOS objetivo</th><th class="n">Presupuesto</th><th class="n">Últimos 7 días</th><th class="n">Últimos 30 días</th></tr></thead>
+      <tbody>${camp||`<tr><td colspan="5" class="vacio">No hay campañas.</td></tr>`}</tbody></table></div></div>
+    <div class="card" style="margin-bottom:14px"><h3 style="margin:12px 14px 4px;font-size:14px">Cómo tienen que quedar</h3><div class="tw"><table class="t pubads">
+      <thead><tr><th>Campaña</th><th class="n">ACOS</th><th class="n">Presupuesto sugerido</th><th>Anuncios</th></tr></thead><tbody>${sug}</tbody></table></div></div>
+    <div class="tbar"><div class="chips">${[["accion","Qué hacer"],["pausar","Pausar"],["mover","Mover"],["activar","Para activar"],["mantener","Bien"],["con","Con gasto en 30 días"],["todas","Todas"]].map(([k,t])=>`<button class="chip ${ST.fAd===k?"on":""}" data-f="${k}">${t} <b>${cnt(k)}</b></button>`).join("")}</div></div>
+    <div class="card"><div class="tw"><table class="t pubads">
+      <thead><tr><th>Publicación</th><th>Qué hacer</th><th class="n">Precio hoy</th><th class="n">Margen</th><th>Campaña</th><th class="n">Publicidad 30 días</th><th class="n">Deja por venta de anuncio</th></tr></thead>
+      <tbody>${L.length?L.map(fila).join(""):`<tr><td colspan="7" class="vacio">No hay publicaciones con ese filtro.</td></tr>`}</tbody></table></div></div>
+    <div class="card" style="margin-top:14px"><h3 style="margin:12px 14px 4px;font-size:14px">Cambios hechos en el panel</h3><div class="tw"><table class="t pubads">
+      <thead><tr><th>Cuándo</th><th>Qué</th><th>Publicación o campaña</th><th>Por qué</th><th>Resultado</th></tr></thead>
+      <tbody>${bit||`<tr><td colspan="5" class="vacio">Todavía no se hizo ningún cambio.</td></tr>`}</tbody></table></div></div>`;
+  document.getElementById("pubOtra").onclick=()=>{ D.pub=undefined; pintar(); };
+  cu.querySelectorAll(".chip[data-f],.kpi[data-f]").forEach(b=>b.onclick=()=>{ ST.fAd=b.dataset.f; pintarPub(cu); });
 }
 
 function avisoPubs(){
