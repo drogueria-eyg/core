@@ -129,6 +129,12 @@
   .ml .idx .fill{height:100%;border-radius:5px;background:linear-gradient(90deg,#1E5FA8,#048782)}
   .ml .buy{font-weight:800;color:var(--teal-deep)} .ml .buy .inv{display:block;font-size:11px;color:var(--gris2);font-weight:600}
   .ml .buy.okk{color:var(--gris2);font-weight:700;font-size:12px}
+  .ml .bdgs{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}
+  .ml .bdg{font-size:10px;font-weight:800;padding:2px 7px;border-radius:20px;white-space:nowrap}
+  .ml .bdg.tup{background:#E2F1EF;color:#048782} .ml .bdg.tdn{background:#EEF1F0;color:#5F716E}
+  .ml .bdg.gup{background:#E7F0FB;color:#1E5FA8} .ml .bdg.gdn{background:#FBE8DC;color:#B0561F}
+  .ml .bdg.desp{background:#FBF4E6;color:#8A6D1B}
+  .ml .solo-print{display:none}
 
   /* ---- Impresión / PDF: solo la ficha ---- */
   @media print{
@@ -137,8 +143,11 @@
     body *{visibility:hidden!important}
     #mlficha, #mlficha *, #mlinst, #mlinst *{visibility:visible!important}
     #mlficha, #mlinst{position:absolute;left:0;top:0;width:100%}
+    .ml .solo-print{display:block!important}
     .ml table.inv{font-size:9.5px} .ml table.inv th,.ml table.inv td{padding:4px 5px}
     .ml .idx .track{display:none}
+    .ml .inv-sum .b{box-shadow:none;break-inside:avoid}
+    .ml table.inv tr{break-inside:avoid}
     .ml .hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}
     .ml .no-print{display:none!important}
     .ml .card,.ml .kpi{box-shadow:none;break-inside:avoid}
@@ -429,10 +438,20 @@ function scoreRow(r,maxU){
     else if(r.cob<9) rot=18; else if(r.cob<12) rot=10; else rot=5;
   let idx = 0.35*salida + 0.35*margen + 0.30*rot;
   if(r.hayCosto){ if(r.margenPct<=0) idx=0; else if(r.margenPct<0.08) idx*=0.4; }
-  return {salida, margen, rot, idx:Math.round(idx)};
+  // empujón por temporada: lo que entra en su época sube, lo de contra-temporada baja (sin exagerar; no a lo despareja)
+  const tempMul = r.despareja ? 1 : (1 + 0.30*(Math.max(0.5,Math.min(2,r.fe||1))-1));
+  idx = Math.max(0, Math.min(100, idx*tempMul));
+  return {salida, margen, rot, temp:Math.round((tempMul-1)*100), idx:Math.round(idx)};
 }
+// Chips de contexto: temporada, tendencia, demanda despareja
+function badgesInst(r){ const b=[];
+  if(r.despareja){ b.push('<span class="bdg desp">⚠️ despareja</span>'); }
+  else { if(r.fe>=1.15) b.push('<span class="bdg tup">📈 en temporada</span>'); else if(r.fe<=0.85) b.push('<span class="bdg tdn">📉 fuera de temporada</span>');
+    if(r.trend==="up") b.push('<span class="bdg gup">↗ creciendo</span>'); else if(r.trend==="down") b.push('<span class="bdg gdn">↘ cayendo</span>'); }
+  return b.length?`<div class="bdgs">${b.join("")}</div>`:""; }
 function porQue(r){ const b=[]; b.push(`${Math.round(r.uInst).toLocaleString("es-AR")} u/año a instituciones · ${r.veces} ventas`);
   b.push(r.hayCosto?`margen ${Math.round(r.margenPct*100)}%`:"sin costo cargado");
+  if(!r.despareja && r.fe>=1.15) b.push("📈 entra en temporada"); else if(!r.despareja && r.fe<=0.85) b.push("📉 fuera de temporada"); else if(r.despareja) b.push("⚠️ demanda despareja (pocos clientes grandes)");
   b.push(r.pos<=0&&r.dem>0?"sin stock":"cobertura "+cobTxt(r));
   if(r.sug>0) b.push(`comprar ${r.sug.toLocaleString("es-AR")} u (≈${money(r.invers)})`); else b.push("stock OK por ahora");
   if(r.hayCosto) b.push(`deja ≈${money(r.ganMesInst)}/mes`); return b.join(" · "); }
@@ -456,13 +475,20 @@ async function cargarInst(force){
     const pids=Object.keys(inst).map(Number).filter(id=>inst[id].netoInst>0 && inst[id].uInst>0);
     if(!pids.length){ INST={loaded:true,rows:[],sinCosto:0,nClientes:INSTIDS.length}; renderInst(); return; }
     // 3) meta del producto + demanda TOTAL (todo canal, para la rotación real del stock) 12m y 3m
+    //    + ESTACIONALIDAD: la misma época del año PASADO (próximos 3 meses vs los 3 previos) → factorEstac, igual que Stock.
     const DESDE3=mlim(MESES[9]);   // últimos 3 meses
-    const [meta, gtot, g3] = await Promise.all([
+    const sUpDe=new Date(Y0-1,M0-1,1),   sUpA=new Date(Y0-1,M0-1+3,1);   // temporada que viene, hace un año
+    const sTrDe=new Date(Y0-1,M0-1-3,1), sTrA=new Date(Y0-1,M0-1,1);     // los 3 meses previos, hace un año
+    const qg=(desde,hasta)=>{ const dom=[["product_id","in",pids],["order_id.state","in",["sale","done"]],["order_id.date_order",">=",desde]]; if(hasta)dom.push(["order_id.date_order","<",hasta]); return rpc("sale.order.line","read_group",[dom,["product_uom_qty:sum"],["product_id"]],{lazy:false,limit:100000}); };
+    const [meta, gtot, g3, gsu, gst] = await Promise.all([
       rpc("product.product","read",[pids,["name","default_code","categ_id","product_tmpl_id","standard_price","qty_available","incoming_qty","x_costo_motor","x_iva_compra","taxes_id"]]),
-      rpc("sale.order.line","read_group",[[["product_id","in",pids],["order_id.state","in",["sale","done"]],["order_id.date_order",">=",DESDE]],["product_uom_qty:sum"],["product_id"]],{lazy:false,limit:100000}),
-      rpc("sale.order.line","read_group",[[["product_id","in",pids],["order_id.state","in",["sale","done"]],["order_id.date_order",">=",DESDE3]],["product_uom_qty:sum"],["product_id"]],{lazy:false,limit:100000}),
+      qg(DESDE), qg(DESDE3), qg(mlim(sUpDe),mlim(sUpA)), qg(mlim(sTrDe),mlim(sTrA)),
     ]);
-    const U12={},U3={}; gtot.forEach(x=>{if(x.product_id)U12[x.product_id[0]]=x.product_uom_qty||0;}); g3.forEach(x=>{if(x.product_id)U3[x.product_id[0]]=x.product_uom_qty||0;});
+    const U12={},U3={},VSU={},VST={};
+    gtot.forEach(x=>{if(x.product_id)U12[x.product_id[0]]=x.product_uom_qty||0;});
+    g3.forEach(x=>{if(x.product_id)U3[x.product_id[0]]=x.product_uom_qty||0;});
+    gsu.forEach(x=>{if(x.product_id)VSU[x.product_id[0]]=x.product_uom_qty||0;});
+    gst.forEach(x=>{if(x.product_id)VST[x.product_id[0]]=x.product_uom_qty||0;});
     // proveedor preferido (menor min_qty, sin el placeholder informal) para saber a quién comprarle
     const tmpls=[...new Set(meta.map(m=>m.product_tmpl_id&&m.product_tmpl_id[0]).filter(Boolean))];
     const sup = tmpls.length ? await rpc("product.supplierinfo","search_read",[[["product_tmpl_id","in",tmpls]]],{fields:["product_tmpl_id","partner_id","min_qty"],limit:100000}) : [];
@@ -477,13 +503,19 @@ async function cargarInst(force){
       const hayCosto = costoNeto>0 && precioU>0; if(!hayCosto) sinCosto++;
       const margenU = hayCosto ? precioU-costoNeto : 0;
       const margenPct = hayCosto ? margenU/precioU : null;
-      const u12=U12[pid]||i.uInst, u3=U3[pid]||0, dem=robustDem(u12,u3);
+      // demanda TOTAL mensual robusta + estacionalidad (misma lógica que Stock)
+      const u12=U12[pid]||i.uInst, u3=U3[pid]||0, seasUp=Math.round(VSU[pid]||0), seasTr=Math.round(VST[pid]||0);
+      const avg=u12/12, rr=u3/3, dbase=avg<=0?rr:Math.min(avg, Math.max(rr, avg*0.3));
+      const despareja = avg>0 && (rr<avg*0.5 || rr>avg*2);          // pocas ventas concentradas → el promedio engaña
+      const fe = (seasTr>0&&seasUp>0)?Math.max(0.6,Math.min(2.0,seasUp/seasTr)):(seasUp>0&&seasTr===0?1.5:1);
+      const dem = despareja ? dbase : dbase*fe;                      // sube antes de temporada, baja fuera
+      const trend = avg>0 ? (rr>avg*1.2?"up":rr<avg*0.8?"down":"flat") : "flat";
       const qty=Math.round(m.qty_available||0), incoming=Math.round(m.incoming_qty||0), pos=qty+incoming;
       const cob = dem>0 ? pos/dem : (pos>0?999:0);
       const t=m.product_tmpl_id&&m.product_tmpl_id[0], pr=prov[t]||null;
       rows.push({ pid, name:(m.name||"").replace(/\s*\[.*?\]\s*/g," ").trim()||("#"+pid), code:m.default_code||"",
         uInst:i.uInst, netoInst:i.netoInst, veces:i.veces, precioU, costoNeto, margenU, margenPct, hayCosto,
-        u12, dem, qty, incoming, pos, cob, provName:pr?pr.name:"", minQty:pr?pr.minQty:0 });
+        u12, dem, fe, despareja, trend, seasUp, seasTr, qty, incoming, pos, cob, provName:pr?pr.name:"", minQty:pr?pr.minQty:0 });
     });
     INST={loaded:true, rows, sinCosto, nClientes:INSTIDS.length};
     status(`Instituciones · ${rows.length} productos con ventas en 12 meses · ${INSTIDS.length} clientes institucionales`);
@@ -503,8 +535,11 @@ function renderInst(){
   let rows=INST.rows.slice().sort((a,b)=> b.sc.idx-a.sc.idx || b.ganMesInst-a.ganMesInst);
   if(instQ){ const q=fold(instQ); rows=rows.filter(r=>fold(r.name+" "+r.code).includes(q)); }
   const top = instTop ? rows.slice(0,instTop) : rows;
+  INST.shown = top;   // lo que se ve = lo que se exporta (PDF / CSV)
   const invTot=top.reduce((a,r)=>a+r.invers,0), ganTot=top.reduce((a,r)=>a+r.ganMesInst,0), nComprar=top.filter(r=>r.sug>0).length;
+  const enTemp=top.filter(r=>!r.despareja && r.fe>=1.15).length;
   const cuantos = instTop ? `los ${top.length}` : `${top.length}`;
+  const hoyTxt = T0.slice(8,10)+"/"+T0.slice(5,7)+"/"+T0.slice(0,4);
 
   const filas = top.map((r,i)=>{
     const mcls = !r.hayCosto?"sd":(r.margenPct>=0.25?"hi":r.margenPct>=0.12?"mid":"lo");
@@ -513,7 +548,7 @@ function renderInst(){
       ? `<span class="buy">${r.sug.toLocaleString("es-AR")} u<span class="inv">≈ ${money(r.invers)}</span></span>`
       : `<span class="buy okk">stock OK</span>`;
     return `<tr title="${esc(porQue(r))}">
-      <td class="l"><span class="rk">${i+1}</span><span class="pn">${esc(r.name)}</span>${r.code?` <span class="code">${esc(r.code)}</span>`:""}${r.provName?`<div class="sub">Proveedor: ${esc(r.provName)}</div>`:""}</td>
+      <td class="l"><span class="rk">${i+1}</span><span class="pn">${esc(r.name)}</span>${r.code?` <span class="code">${esc(r.code)}</span>`:""}${r.provName?`<div class="sub">Proveedor: ${esc(r.provName)}</div>`:""}${badgesInst(r)}</td>
       <td>${Math.round(r.uInst).toLocaleString("es-AR")}<div class="sub">${r.veces} ventas</div></td>
       <td><span class="mpct ${mcls}">${mtxt}</span>${r.hayCosto?`<div class="sub">${money(r.margenU)}/u</div>`:""}</td>
       <td><span class="cobv ${cobCls(r)}">${cobTxt(r)}</span><div class="sub">stock ${r.qty.toLocaleString("es-AR")}${r.incoming?` +${r.incoming.toLocaleString("es-AR")}`:""}</div></td>
@@ -522,14 +557,19 @@ function renderInst(){
     </tr>`; }).join("");
 
   root.innerHTML=`<div id="mlinst">
-    <div class="hero" style="margin-bottom:14px"><div class="mono">🎯</div>
+    <div class="solo-print" style="margin-bottom:10px">
+      <div style="font-size:18px;font-weight:900;color:#06413E">EyG Droguería · Informe de reposición — Instituciones</div>
+      <div style="font-size:11px;color:#5F716E">Generado el ${hoyTxt} · ${cuantos} productos · orden por índice Conviene (salida + margen + rotación + temporada)</div>
+    </div>
+    <div class="hero no-print" style="margin-bottom:14px"><div class="mono">🎯</div>
       <div><h1>Qué conviene traer · Instituciones</h1>
-        <div class="sub">Los productos que más convienen reponer para el canal institucional: que tengan salida, dejen margen y roten.</div></div></div>
-    <div class="inv-head">De los productos que le vendemos a <b>Instituciones</b> (${INST.nClientes} clientes), ordenados por el índice <b>Conviene</b> = salida + margen + rotación. Mostrando <b>${cuantos}</b>.</div>
+        <div class="sub">Los productos que más convienen reponer para el canal institucional: que vendan, dejen margen, roten y estén en su temporada.</div></div></div>
+    <div class="inv-head">De los productos que le vendemos a <b>Instituciones</b> (${INST.nClientes} clientes), ordenados por el índice <b>Conviene</b> = salida + margen + rotación, con ajuste por <b>temporada</b> (misma época del año pasado), tendencia reciente y aviso de demanda despareja. Mostrando <b>${cuantos}</b>.</div>
     <div class="inv-sum">
       <div class="b"><div class="l">A comprar (de los mostrados)</div><div class="v">${nComprar}</div><div class="d">necesitan reposición ahora</div></div>
       <div class="b"><div class="l">Inversión para reponerlos</div><div class="v">${money(invTot)}</div><div class="d">a costo del motor · objetivo ${POL.objetivo.toLocaleString("es-AR")} meses</div></div>
       <div class="b"><div class="l">Ganancia que dejan</div><div class="v">${money(ganTot)}<span style="font-size:13px;font-weight:700">/mes</span></div><div class="d">margen × salida en instituciones</div></div>
+      <div class="b"><div class="l">En temporada ahora</div><div class="v">${enTemp}</div><div class="d">suben en su época (vs. la misma del año pasado)</div></div>
     </div>
     ${INST.sinCosto?`<div class="warn">⚠️ ${INST.sinCosto} producto${INST.sinCosto>1?"s":""} sin costo cargado en el motor: les marco el margen como “s/d” y no definen el índice. Convendría cargarles el costo para que el análisis sea exacto.</div>`:""}
     <table class="inv">
@@ -543,8 +583,30 @@ function renderInst(){
       </tr></thead>
       <tbody>${filas}</tbody>
     </table>
-    <div class="foot">Margen = precio NETO realmente cobrado a instituciones − costo del motor (con IVA al costo en los exentos), el mismo criterio que el módulo Stock. Rotación/cobertura y cantidad a comprar miran el stock total (sirve a todos los canales) y la demanda total. “Comprar” = llevar la cobertura al objetivo (${POL.objetivo.toLocaleString("es-AR")} meses), respetando el mínimo del proveedor. Datos de ${MLAB[0]} a ${MLAB[11]}, pedidos confirmados en Odoo.</div>
+    <div class="foot">Margen = precio NETO realmente cobrado a instituciones − costo del motor (con IVA al costo en los exentos), el mismo criterio que el módulo Stock. La <b>rotación/cobertura</b> y la cantidad a comprar miran el stock total (sirve a todos los canales) y una <b>demanda ajustada por temporada</b>: comparo la misma época del año pasado (próximos 3 meses vs los 3 previos) para subir lo que entra en su temporada y bajar lo de contra-temporada; en la demanda despareja (pocos clientes grandes) no aplico ese salto y lo aviso para mirarlo a mano. “Comprar” = llevar la cobertura al objetivo (${POL.objetivo.toLocaleString("es-AR")} meses), respetando el mínimo del proveedor. Datos de ${MLAB[0]} a ${MLAB[11]}, pedidos confirmados en Odoo.</div>
   </div>`;
+}
+
+// Descargar la lista mostrada como CSV (para pasar a Compras / abrir en Excel)
+function descargarCSV(){
+  const rows=(INST&&INST.shown)||[]; if(!rows.length){ alert("No hay productos para exportar."); return; }
+  const hoy=T0.slice(0,10);
+  const cab=["#","Producto","Código","Proveedor","Unidades/año Instituciones","Nº ventas","Margen %","$ Margen/u","Precio neto inst.","Costo motor","Cobertura (meses)","Temporada","Tendencia","Índice Conviene","COMPRAR (u)","Inversión $"];
+  const esc2=v=>{ const s=String(v==null?"":v); return /[";\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
+  const temp=r=>r.despareja?"despareja":(r.fe>=1.15?"en temporada":r.fe<=0.85?"fuera":"estable");
+  const trTxt=r=>r.despareja?"":(r.trend==="up"?"creciendo":r.trend==="down"?"cayendo":"estable");
+  const num=n=>String(Math.round(n||0)).replace(".",",");
+  const dec=n=>(Math.round((n||0)*100)/100).toString().replace(".",",");
+  const lines=[cab.join(";")];
+  rows.forEach((r,i)=>{ lines.push([ i+1, r.name, r.code, r.provName,
+    num(r.uInst), r.veces, r.hayCosto?Math.round(r.margenPct*100):"s/d", r.hayCosto?num(r.margenU):"",
+    r.hayCosto?num(r.precioU):"", r.hayCosto?num(r.costoNeto):"",
+    r.dem>0?(r.pos<=0?"0":dec(r.cob)):"", temp(r), trTxt(r), r.sc?r.sc.idx:"", r.sug||0, r.invers||0
+  ].map(esc2).join(";")); });
+  const blob=new Blob(["﻿"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"});
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
+  a.download=`reposicion-instituciones-${hoy}.csv`; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
 
 /* ================== ARRANQUE ================== */
@@ -568,13 +630,15 @@ function renderControls(){
       <label class="sub" style="display:flex;align-items:center;gap:6px;color:var(--gris)">Mostrar
         <select id="itop" class="q" style="min-width:0;padding:8px 10px"><option value="15">Top 15</option><option value="30">Top 30</option><option value="0">Todos</option></select></label>
       <span class="sp"></span>
-      <button class="btn-act no-print" id="iprint">🖨 Imprimir / PDF</button>
+      <button class="btn-act no-print" id="icsv" title="Descargar la lista para pasarle a Compras (abre en Excel)">⬇️ Para compras (Excel)</button>
+      <button class="btn-act no-print" id="iprint" title="Imprimir o guardar como PDF para pasar a Compras">📄 Descargar informe (PDF)</button>
       <button class="btn-act" id="btn-act" title="Volver a leer todo de Odoo">↻ Actualizar</button>
     </div>`;
     $("iq").addEventListener("input", e=>{ instQ=e.target.value; renderInst(); });
     $("iobj").value=String(POL.objetivo); $("iobj").onchange=e=>{ POL.objetivo=parseFloat(e.target.value); renderInst(); };
     $("itop").value=String(instTop); $("itop").onchange=e=>{ instTop=parseInt(e.target.value,10); renderInst(); };
     $("iprint").onclick=()=>window.print();
+    $("icsv").onclick=()=>descargarCSV();
     $("btn-act").onclick=()=>cargarInst(true);
   } else {
     c.innerHTML=`<div class="bar-top">
