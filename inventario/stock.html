@@ -405,7 +405,7 @@ let pol={umbral:1.0, objetivo:2.0, fuente:"auto"};
 let IA={loaded:false, loading:false, plazo:{}, canalF:{}, canalI:{}, presup:null, presupSug:0, periodo:"mes", sel:{}};   // compra inteligente: plazo x proveedor, canal x producto, presupuesto
 let STOCK_CRIT=new Set(), STOCK_PED=new Set();   // marcas manuales de German (param eyg.stock_modo): siempre-en-stock / siempre-contra-pedido
 let qBuscar="", QCACHE=[];   // buscador de la lista de quiebres
-let rBuscar="", rProv="", rVista="reponer", rStock="", RCACHE=[];   // buscador + filtro proveedor + vista (reponer/pedidos/nopedir) + filtro de stock (''/sin/bajo)
+let rBuscar="", rProv="", rVista="reponer", rStock="", rAlcance="falta", rLab="", RCACHE=[], RALL=[];   // buscador + filtro proveedor + vista (reponer/pedidos/nopedir) + estado de stock (''/sin/bajo) + ALCANCE (falta/sinstock/rotacion/todos) + filtro laboratorio + universo completo
 let PEDIDOS_OC={}, PEDIDO_MANUAL={}, DESCARTADO={};   // ya en OC (auto) / marcados pedidos a mano (eyg.stock_pedido_manual) / descartados "no pedir" (eyg.stock_descartados)
 let filtro={q:"",fam:"",chip:"",sortK:"val",dir:-1};
 let invMode="stock";   // explorador del Inventario: "stock" (con stock, valorizado) | "todo" (catálogo completo)
@@ -422,6 +422,10 @@ function fold(s){ return String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").t
 function labKey(s){ return fold(s).replace(/[^a-z0-9]+/g," ").trim(); }
 function labDe(categ){ if(!categ) return ""; const p=categ[1].split("/").map(s=>s.trim());
   const i=p.findIndex(s=>s.toUpperCase()==="ETICOS"); return (i>=0&&p[i+1])?p[i+1]:""; }
+// laboratorio de una fila de stock (r.categ es el STRING del path): mismo criterio que labDe pero sobre string, con fallback a la marca
+function labDeStr(c){ if(!c) return ""; const p=String(c).split("/").map(s=>s.trim()); const i=p.findIndex(s=>s.toUpperCase()==="ETICOS"); return (i>=0&&p[i+1])?p[i+1]:""; }
+function labDisp(r){ return labDeStr(r.categ) || r.marca || ""; }   // nombre visible del laboratorio
+function labRowK(r){ return labKey(labDisp(r)); }                   // clave para comparar/filtrar
 // ===== Costo REAL del motor (idéntico a Costos y Rentabilidad) — NO es standard_price =====
 // Base = x_costo_motor (última compra/manual que ya resolvió el motor); +IVA de la compra si el producto se vende EXENTO.
 let TASAS_VENTA={};   // id de impuesto de venta -> tasa (la regla del costo sale de acá, como en el motor)
@@ -1149,10 +1153,18 @@ function reponerSeccion(rd){
   // lista maestra UNIFICADA: todo lo que necesita reponerse (incluye los sin stock), sin duplicar, por urgencia
   const byId={}; [...rd.necesita, ...qc].forEach(x=>{ byId[x.r.id]=x; });
   RCACHE=Object.values(byId).sort((a,b)=>(URG_ORD[a.rp.urg]-URG_ORD[b.rp.urg])||(gv(b.r,"freq")-gv(a.r,"freq")));
-  const provSet={}; RCACHE.forEach(x=>{ if(x.r.provId) provSet[x.r.provId]=x.r.provName; });
+  RALL=rd.rows;   // universo COMPLETO (todo REPO con su rp ya calculado) — para los modos de alcance
+  // proveedores y laboratorios se arman del UNIVERSO completo, así se pueden filtrar aunque hoy no haya nada "por reponer"
+  const vig=RALL.filter(x=>x.r.esVigente!==false);
+  const provSet={}; vig.forEach(x=>{ if(x.r.provId) provSet[x.r.provId]=x.r.provName; });
   const provOpts=`<option value="">Todos los proveedores</option>`
     +Object.keys(provSet).sort((a,b)=>(provSet[a]||"").localeCompare(provSet[b]||"")).map(id=>`<option value="${id}" ${String(rProv)===String(id)?"selected":""}>${esc(provSet[id])}</option>`).join("")
     +`<option value="_none" ${rProv==="_none"?"selected":""}>— sin proveedor cargado —</option>`;
+  const labSet={}; vig.forEach(x=>{ const d=labDisp(x.r); if(d){ const k=labKey(d); if(!labSet[k]) labSet[k]=d; } });
+  const labOpts=`<option value="">Todos los laboratorios</option>`
+    +Object.keys(labSet).sort((a,b)=>labSet[a].localeCompare(labSet[b])).map(k=>`<option value="${esc(k)}" ${rLab===k?"selected":""}>${esc(labSet[k])}</option>`).join("");
+  const alcOpts=[["falta","Mostrar: solo lo que falta (optimizado)"],["sinstock","Mostrar: + incluir los que están SIN stock"],["rotacion","Mostrar: los de rotación alta"],["todos","Mostrar: TODO el catálogo del filtro"]]
+    .map(([v,l])=>`<option value="${v}" ${rAlcance===v?"selected":""}>${l}</option>`).join("");
   const nSin=RCACHE.filter(x=>x.rp.pos<=0 && !pedidoInfo(x.r.id) && !esDescartado(x.r.id)).length;
   const alerta = nSin ? `<div class="quiebre-mini" onclick="rVista='reponer';rStock='sin';pintarRepo();var e=document.getElementById('rlist');if(e)e.scrollIntoView({behavior:'smooth',block:'start'})">
       <span>🔴 <b>${nSin} producto${nSin===1?"":"s"} que stockeás ${nSin===1?"está":"están"} SIN STOCK</b> — son los más urgentes.</span>
@@ -1167,13 +1179,15 @@ function reponerSeccion(rd){
       <div class="pol" style="flex:0 0 auto;min-width:auto"><label>Ritmo de venta que uso</label>
         <div class="segs"><button class="${pol.fuente==='auto'?'on':''}" onclick="setFuente('auto')" title="Ritmo reciente real + ajuste estacional (recomendado)">Auto 🧠</button><button class="${pol.fuente==='12m'?'on':''}" onclick="setFuente('12m')">Año</button><button class="${pol.fuente==='3m'?'on':''}" onclick="setFuente('3m')">Últimos 3m</button></div></div>
     </div>
-    <div class="note info" style="margin-top:2px">Una sola lista con <b>todo lo que hay que reponer</b>. Filtrá por <b>🔴 sin stock</b> (lo urgente) o <b>🟠 stock bajo</b> (el resto), por proveedor, y armá el carrito. Lo que EyG <b>compra contra pedido</b> (estar en cero es normal) no ensucia esta lista.</div>
+    <div class="note info" style="margin-top:2px">Por defecto, <b>lo que conviene reponer</b> (optimizado para no comprar de más). Filtrá por <b>laboratorio</b> (junta todo lo de un lab aunque se lo compres a varias distribuidoras) o por <b>proveedor</b>, y con <b>“Mostrar…”</b> abrí la lista: sumá los que están <b>sin stock</b>, los de <b>rotación alta</b> o <b>todo el catálogo</b> para no comerte ninguno.</div>
 
-    <h2 class="sec">Reposición<span class="hint">filtrá por estado de stock y proveedor · armá el carrito</span></h2>
+    <h2 class="sec">Reposición<span class="hint">filtrá por laboratorio, proveedor y alcance · armá el carrito</span></h2>
     <div class="pcard">
       <div class="repo-tools">
         <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="rbuscar" placeholder="Buscar producto o proveedor…" value="${esc(rBuscar)}" oninput="rBuscar=this.value;pintarRepo()"></div>
-        <select class="repo-prov" id="rprov" onchange="rProv=this.value;pintarRepo()">${provOpts}</select>
+        <select class="repo-prov" id="rlab" title="Laboratorio (marca): junta TODO lo de ese lab aunque se lo compres a distintas distribuidoras" onchange="rLab=this.value;pintarRepo()">${labOpts}</select>
+        <select class="repo-prov" id="rprov" title="Proveedor al que se lo comprás" onchange="rProv=this.value;pintarRepo()">${provOpts}</select>
+        <select class="repo-prov" id="ralc" title="Cuánto abrir la lista: solo lo urgente, sumar los que están sin stock, los de buena rotación, o todo el catálogo del filtro" onchange="rAlcance=this.value;pintarRepo()">${alcOpts}</select>
       </div>
       <div id="rlist">${reponerListaHTML()}</div>
     </div>
@@ -1207,10 +1221,18 @@ function reponerListaHTML(){
   const q=fold(rBuscar).trim();
   const pasa=x=>{
     if(rProv==="_none"){ if(x.r.provId) return false; } else if(rProv){ if(String(x.r.provId)!==String(rProv)) return false; }
+    if(rLab){ if(labRowK(x.r)!==rLab) return false; }
     if(q){ const ms=x.r.g?x.r.g.members:[x.r]; const hay=fold(cleanName(x.r.name)+" "+(x.r.provName||"")+" "+ms.map(m=>(m.name||"")+" "+(m.code||"")).join(" ")).includes(q); if(!hay) return false; }
     return true;
   };
-  const base=RCACHE.filter(pasa);
+  // UNIVERSO según el ALCANCE elegido (todo sale de RALL, que ya tiene el rp calculado)
+  let universe;
+  if(rAlcance==="todos"){ universe=RALL.filter(x=>x.r.esVigente!==false); }
+  else if(rAlcance==="rotacion"){ universe=RALL.filter(x=>x.r.esVigente!==false && (x.rp.clase==="constante"||x.rp.clase==="habitual")); }
+  else if(rAlcance==="sinstock"){ const inRC=new Set(RCACHE.map(x=>x.r.id)); universe=RCACHE.concat(RALL.filter(x=>x.r.esVigente!==false && x.rp.pos<=0 && gv(x.r,"venta")>0 && !inRC.has(x.r.id))); }
+  else { universe=RCACHE; }
+  if(rAlcance!=="falta") universe=universe.slice().sort((a,b)=>(URG_ORD[a.rp.urg]-URG_ORD[b.rp.urg])||(gv(b.r,"freq")-gv(a.r,"freq")));
+  const base=universe.filter(pasa);
   const porReponer=base.filter(x=>!pedidoInfo(x.r.id) && !esDescartado(x.r.id));
   const yaPedidos=base.filter(x=>pedidoInfo(x.r.id));
   const noPedir=base.filter(x=>esDescartado(x.r.id));
@@ -1220,17 +1242,22 @@ function reponerListaHTML(){
     <button class="${rVista==='nopedir'?'on':''}" onclick="rVista='nopedir';pintarRepo()">🚫 No pedir · ${noPedir.length}</button></div>`;
   // filtro de estado de stock (solo en Por reponer): sin stock / stock bajo
   const nSin=porReponer.filter(x=>x.rp.pos<=0).length, nBajo=porReponer.length-nSin;
+  const lblConStock = (rAlcance==="todos"||rAlcance==="rotacion") ? "🟢 Con stock" : "🟠 Stock bajo";
   const chips = rVista==="reponer" ? `<div class="chips-row">
     <span class="chip ${rStock===''?'on':''}" onclick="rStock='';pintarRepo()">Todos · ${porReponer.length}</span>
     <span class="chip ${rStock==='sin'?'on':''}" onclick="rStock='sin';pintarRepo()">🔴 Sin stock · ${nSin}</span>
-    <span class="chip ${rStock==='bajo'?'on':''}" onclick="rStock='bajo';pintarRepo()">🟠 Stock bajo · ${nBajo}</span></div>` : "";
+    <span class="chip ${rStock==='bajo'?'on':''}" onclick="rStock='bajo';pintarRepo()">${lblConStock} · ${nBajo}</span></div>` : "";
   let rows = rVista==="pedidos" ? yaPedidos : rVista==="nopedir" ? noPedir : porReponer;
   if(rVista==="reponer" && rStock==="sin") rows=rows.filter(x=>x.rp.pos<=0);
   else if(rVista==="reponer" && rStock==="bajo") rows=rows.filter(x=>x.rp.pos>0);
   const seg2=seg+chips;
   if(!rows.length) return seg2+`<div class="qa-empty" style="color:var(--gris)">${rVista==="pedidos"?"Nada pedido con este filtro.":rVista==="nopedir"?"Nada descartado.":rStock==="sin"?"Nada sin stock con este filtro. 👌":rStock==="bajo"?"Nada con stock bajo.":"Nada por reponer con este filtro. 👌"}</div>`;
   const enCart=id=>Object.keys(CARTS).some(k=>CARTS[k].items.some(it=>it.id===id));
-  const provFiltrado = (rVista==="reponer" && rProv && rProv!=="_none") ? rows : null;
+  // lo que realmente agrega "agregar todos" = lo optimizado por reponer de ese proveedor (nunca lo que ya tiene stock), aunque el alcance muestre más
+  const provComprar = (rVista==="reponer" && rProv && rProv!=="_none")
+    ? RCACHE.filter(x=>String(x.r.provId)===String(rProv) && (!rLab||labRowK(x.r)===rLab) && !pedidoInfo(x.r.id) && !esDescartado(x.r.id) && (rStock==="sin"?x.rp.pos<=0 : rStock==="bajo"?x.rp.pos>0 : true))
+    : [];
+  const provFiltrado = provComprar.length ? provComprar : null;
   const addAll = provFiltrado ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="wa-send" style="margin:0;width:auto;padding:9px 16px" onclick="addAllToCart()">🛒 Agregar los ${provFiltrado.length} al carrito de ${esc(provFiltrado[0].r.provName||'')}</button>
       <span style="font-size:12px;color:var(--gris)">total estimado ${money(provFiltrado.reduce((a,x)=>a+x.rp.sug*(x.r.provPrice||x.r.costoU||0),0))}</span></div>` : "";
@@ -1282,8 +1309,8 @@ function undescartar(id){ delete DESCARTADO[id]; saveDescartados(); pintarRepo()
 const esDescartado=id=>!!DESCARTADO[id];
 function addAllToCart(){
   if(!rProv || rProv==="_none") return;
-  const rows=RCACHE.filter(x=>String(x.r.provId)===String(rProv) && !pedidoInfo(x.r.id) && !esDescartado(x.r.id)
-    && (rStock==="sin"?x.rp.pos<=0 : rStock==="bajo"?x.rp.pos>0 : true));   // respeta el filtro de stock activo
+  const rows=RCACHE.filter(x=>String(x.r.provId)===String(rProv) && (!rLab||labRowK(x.r)===rLab) && !pedidoInfo(x.r.id) && !esDescartado(x.r.id)
+    && (rStock==="sin"?x.rp.pos<=0 : rStock==="bajo"?x.rp.pos>0 : true));   // respeta el filtro de stock y de laboratorio activos
   if(!rows.length){ toast("No quedan productos por reponer de ese proveedor"); return; }
   const c=cartOf(rows[0].r.provId, rows[0].r.provName);
   if(c.poId){ toast(`El carrito de ${c.provName} ya tiene borrador creado`); return; }
