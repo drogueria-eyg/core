@@ -57,6 +57,13 @@
   .dif input,.dif select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;min-width:240px}
   .prev{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;white-space:pre-wrap;max-width:420px;font-size:14px}
   .prev img{max-width:100%;border-radius:8px;margin-bottom:8px}
+  /* QR del alta: tapa la pantalla mientras dura, para que se escanee sin buscarlo */
+  .qrcapa{position:fixed;inset:0;z-index:50;background:rgba(13,59,62,.92);display:flex;align-items:center;justify-content:center;padding:20px}
+  .qrcaja{background:#fff;border-radius:16px;padding:26px 30px;max-width:560px;text-align:center}
+  .qrcaja h2{margin:0 0 6px;font-size:20px;color:var(--teal-deep)}
+  .qrcaja img{width:340px;max-width:100%;image-rendering:pixelated;margin:14px 0;border:1px solid var(--line);border-radius:8px}
+  .qrcaja ol{text-align:left;font-size:14px;color:var(--ink);line-height:1.5;margin:6px 0 0;padding-left:20px}
+  .qrcaja small{color:var(--gris)}
   table{border-collapse:collapse;width:100%;background:#fff;font-size:13px}
   th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:left}
   th{color:var(--gris);font-weight:500;position:sticky;top:0;background:#fff}
@@ -68,6 +75,7 @@
 </style>
 </head>
 <body>
+<div id="qrCapa" class="qrcapa" style="display:none"></div>
 <div id="app"><div class="vacio">Cargando…</div></div>
 <script>
 const FN = "wspc-webhook";
@@ -86,6 +94,8 @@ EYG.guard(["comercial","lider"],{pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03
   try{ ST.numeros=(await fn({accion:"numeros",calidad:true})).numeros||[]; }catch(e){ ST.numeros=[]; ST.err=e.message; }
   ST.num=ST.numeros[0]||null;
   pintar(); await cargar();
+  verQr(); EYG.supa().channel("wspcqr").on("postgres_changes",{event:"*",schema:"public",table:"wspc_qr"},()=>verQr()).subscribe();
+  setInterval(verQr,15000);
   EYG.supa().channel("wspc").on("postgres_changes",{event:"INSERT",schema:"public",table:"wspc_mensajes"},(x)=>{
     if(ST.num && x.new.phone_id===ST.num.phone_id){ if(ST.sel===x.new.telefono) ST.msgs.push(x.new); cargar(); }
   }).subscribe();
@@ -134,6 +144,34 @@ function pintar(){
   if(va) va.onclick=()=>{ const z=document.getElementById("altaZona"); z.style.display=z.style.display==="none"?"block":"none"; };
   atarAlta();
   if(ST.tab==="dif") pintarDif(); else { pintarLista(); pintarChat(); }
+}
+
+/* QR del alta en Meta: administración lo abre en su compu y el Core lo copia acá
+   (tabla wspc_qr) para que la comercial lo escanee desde su pantalla. Cada comercial
+   ve solo el suyo (RLS). Si no se renovó en 2 minutos, se da por vencido. */
+async function verQr(){
+  const capa=document.getElementById("qrCapa");
+  const {data}=await EYG.supa().from("wspc_qr").select("*").order("actualizado",{ascending:false}).limit(1);
+  const q=(data||[])[0];
+  const fresco = q && (Date.now()-new Date(q.actualizado).getTime()) < 120000;
+  if(!fresco || (q.estado==="qr" && !q.imagen) || q.estado==="cancelado"){ capa.style.display="none"; capa.innerHTML=""; return; }
+  if(q.estado==="listo"){
+    capa.innerHTML=`<div class="qrcaja"><h2>¡Listo! Tu WhatsApp quedó conectado</h2>
+      <p>Seguís usando el celular igual que siempre. En unos minutos vas a ver acá tus chats.</p>
+      <button class="btn" onclick="document.getElementById('qrCapa').style.display='none'">Cerrar</button></div>`;
+    capa.style.display="flex"; return;
+  }
+  const img=capa.querySelector("img");
+  if(img){ if(img.src!==q.imagen) img.src=q.imagen; capa.querySelector("small").textContent="Actualizado "+hora(q.actualizado); capa.style.display="flex"; return; }
+  capa.innerHTML=`<div class="qrcaja"><h2>Conectá tu WhatsApp al Core</h2>
+    ${ST.p && ["admin","direccion"].includes(ST.p.rol)?`<b>${esc(q.comercial)}</b>`:""}
+    <img alt="Código QR" src="${q.imagen}">
+    <ol><li>Abrí <b>WhatsApp Business</b> en tu celular.</li>
+      <li>Tocá el aviso para <b>conectar tu cuenta</b> que te acaba de llegar.</li>
+      <li>Apuntá la cámara a este código y aceptá <b>compartir tus chats</b>.</li></ol>
+    <small>Actualizado ${hora(q.actualizado)}</small><br>
+    <small>El código se renueva solo. Si se vence, esperá unos segundos y aparece el nuevo.</small></div>`;
+  capa.style.display="flex";
 }
 
 /* Conectar un número (solo administración). El número ya pasó por el alta de Meta
