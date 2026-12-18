@@ -165,6 +165,11 @@
   .toast{position:fixed;right:20px;bottom:20px;z-index:9998;background:var(--brand,#064E4D);color:var(--on-brand,#FFFDF7);border-left:5px solid var(--lime,#D4DF79);padding:13px 18px;border-radius:12px;font-size:14px;max-width:380px;animation:entraD .5s cubic-bezier(.2,1.2,.4,1);box-shadow:0 12px 40px rgba(10,30,28,.3)}
   .toast.mal{border-left-color:#C33A2E}
   .toast.otro{border-left-color:var(--na,#D9731A)}
+  /* ventas canceladas (18/12/2026) */
+  .cnc{border:1.5px solid var(--ro);background:var(--rob);border-radius:14px;padding:12px 16px;margin:12px 0 4px}
+  .cnc h3{margin:0 0 2px;font-size:15px;color:var(--ro)} .cnc .sub{font-size:12px;color:var(--g1);margin-bottom:6px}
+  .cnc .fila{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid rgba(195,58,46,.18)}
+  .cnc .fila .p{flex:1;min-width:0;font-size:13px} .cnc .fila small{color:var(--g1)} .cnc .fila .dz-btn{flex-shrink:0;font-size:12px;padding:6px 12px}
   /* corte de ML (18/12/2026) */
   .corte{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0 0;padding:12px 16px;border-radius:12px;border:1.5px dashed var(--pe2);background:var(--sof);font-size:14px;line-height:1.45}
   .corte .ic{font-size:20px;line-height:1} .corte b{font-weight:700} .corte .otros{margin-left:auto;font-size:12px}
@@ -273,7 +278,7 @@ async function cargar(forzar){
     const r = await llamar("despacho",{forzar:!!forzar}); const j = await r.json();
     if(!r.ok || !j.ok) throw new Error(j.error || ("HTTP "+r.status));
     S.off = Date.parse(j.servidor) - (t0 + Date.now())/2;
-    avisarNuevas(j);
+    avisarNuevas(j); avisarCanceladas(j);
     S.d = j; S.err = null;
   }catch(e){ S.err = String(e.message||e); }
   S.cargando = false; pintar(); pintarCarga();
@@ -327,6 +332,24 @@ function corteInfo(){
   const hhmm = new Date(ahora()).toLocaleTimeString("en-GB",{timeZone:TZ,hour:"2-digit",minute:"2-digit",hour12:false});
   return { h, prox, paso: !!(h && h.trabaja && h.corte && hhmm >= h.corte) };
 }
+/* VENTAS CANCELADAS (18/12/2026, Diego: «ojo también con los cancelados»): una venta que se cancela sale de la lista,
+   pero puede estar separada o armada. Se muestra en rojo (las canceladas de hoy y ayer que no salieron) hasta que
+   alguien toca «Listo, devuelto»; al aparecer una nueva, aviso con sonido. */
+const cancPend = () => ((S.d && S.d.despacho.canceladas) || []).filter(c=>!MKd(c.shipment_id).cancelOk);
+function bloqueCanceladas(){
+  const C = cancPend(); if(!C.length) return "";
+  return `<div class="cnc"><h3>🚫 ${C.length===1 ? "Venta cancelada: no la despaches" : C.length+" ventas canceladas: no las despaches"}</h3>
+    <div class="sub">Si ya la separaste o la armaste, desarmala y devolvé el producto al estante. Después tocá «Listo, devuelto».</div>
+    ${C.map(c=>{ const m = MKd(c.shipment_id), est = m.escaneado ? "estaba escaneada para cargar: sacala de la carga" : m.armado ? "estaba armada: desarmala" : m.impresa ? "tenía la etiqueta impresa: tirala" : "";
+      return `<div class="fila"><div class="p">${(c.items||[]).map(i=>`<b>${i.qty}×</b> ${esc(i.titulo)}${i.var?` <small>(${esc(i.var)})</small>`:""}`).join("<br>")}
+        <br><small>👤 ${esc(c.comprador||"")} · cancelada ${diaDe(c.cancelada)===S.d.hoy?"hoy":esc(fDiaCorto.format(new Date(c.cancelada)))} ${hora(c.cancelada)}${c.quien==="buyer"?" por el comprador":""} · envío ${c.shipment_id}${est?` · <b style="color:var(--ro)">${est}</b>`:""}</small></div>
+        <button class="dz-btn" data-cok="${c.shipment_id}">Listo, devuelto</button></div>`; }).join("")}</div>`;
+}
+async function cancelOk(sid){
+  const M = S.d.marcas ||= {}; M[sid] = Object.assign({}, M[sid], { cancelOk:{ en:new Date().toISOString() } }); pintar();
+  try{ const r = await llamar("cancelada_ok",{shipment_id:Number(sid)}); const j = await r.json(); if(!r.ok||!j.ok) throw new Error(j.error||("HTTP "+r.status)); }
+  catch(e){ M[sid] = Object.assign({}, M[sid], { cancelOk:null }); pintar(); aviso("No se pudo guardar: "+e.message, true); }
+}
 function franjaCorte(p){
   if(!S.d.corte) return "";
   const { h, prox, paso } = corteInfo();
@@ -362,6 +385,7 @@ function pintar(){
   cap.innerHTML = `<div class="${S.primera?"entra":""}">
     <section class="hero" id="hero"></section>
     ${franjaCorte(p)}
+    ${bloqueCanceladas()}
     <div class="pasos">
       ${paso(1, "🖨️ Etiquetas impresas", p.impresas, p.conEtiq, p.conEtiq>p.impresas ? `faltan ${p.conEtiq-p.impresas}` : p.conEtiq ? "todas listas ✓" : nG ? "ML todavía no liberó las etiquetas" : "nada para imprimir")}
       ${paso(2, `🤝 Entregado a ${ARMA}`, nJ, pick.length, pick.length>nJ ? `tocá cada producto al pasárselo a ${ARMA}` : pick.length ? `${ARMA} tiene todo ✓` : "nada para separar")}
@@ -424,6 +448,7 @@ function pintar(){
   cap.querySelectorAll("[data-sel]").forEach(c=>c.onchange=()=>{ c.checked?S.sel.add(c.dataset.sel):S.sel.delete(c.dataset.sel); pintar(); });
   cap.querySelectorAll("[data-arm]").forEach(b=>b.onclick=()=>armar(b.dataset.arm));
   cap.querySelectorAll("[data-fx]").forEach(b=>b.onclick=()=>confirmarFlex(b.dataset.fx));
+  cap.querySelectorAll("[data-cok]").forEach(b=>b.onclick=()=>cancelOk(b.dataset.cok));
   cap.querySelectorAll("[data-imp]").forEach(c=>c.onclick=()=>marcarImpresa([c.dataset.imp], c.dataset.on==="1"));
   cap.querySelectorAll("[data-carga]").forEach(b=>b.onclick=()=>abrirCarga());
   const bs=document.getElementById("impSel"); if(bs) bs.onclick=()=>imprimir([...S.sel], bs);
@@ -736,7 +761,7 @@ async function escanear(cod){
       otro_dia:      ["warn", "Este NO va en esta carga", `Es para el despacho de ${cuando||"otro día"}: dejalo aparte.`],
       repetido:      ["warn", "Ya estaba escaneado", j.antes && j.antes.escaneado_en ? `Se escaneó a las ${hora(j.antes.escaneado_en)}. No hace falta subirlo de nuevo.` : ""],
       ya_despachado: ["warn", "Este paquete ya salió", "Mercado Libre ya lo tiene como entregado al correo."],
-      cancelado:     ["bad",  "VENTA CANCELADA: no lo subas", "Separalo y avisale a Diego."],
+      cancelado:     ["bad",  "VENTA CANCELADA: no lo subas", "Sacalo de la carga, desarmalo y devolvé el producto al estante."],
       no_encontrado: ["bad",  "No reconozco esta etiqueta", "No es un envío de Mercado Libre de EyG (o la lectura salió mal: probá de nuevo)."]
     }[j.resultado] || ["bad", "Lectura rara", j.resultado];
     if(j.resultado==="ok"){
@@ -792,6 +817,12 @@ document.addEventListener("keydown", e=>{
   if(e.key==="Enter"){ if(KB.b.length>=8 && ya-KB.t<250){ e.preventDefault(); escanear(KB.b); } KB.b = ""; return; }
   if(e.key.length===1){ if(ya-KB.t>90) KB.b = ""; KB.b += e.key; KB.t = ya; }
 });
+function avisarCanceladas(j){
+  const C = (j.despacho.canceladas||[]), ids = new Set(C.map(c=>String(c.shipment_id)));
+  if(S.cancVistas){ const n = C.filter(c=>!S.cancVistas.has(String(c.shipment_id)) && !((j.marcas||{})[c.shipment_id]||{}).cancelOk);
+    if(n.length){ const c = n[0], it = (c.items||[])[0]; aviso(`🚫 Se canceló una venta: ${it?it.qty+"× "+it.titulo:""}${n.length>1?` (y ${n.length-1} más)`:""}. No la despaches; si ya la separaste, devolvé el producto al estante.`, true); sonar("bad"); } }
+  S.cancVistas = ids;
+}
 function avisarNuevas(j){
   const ids = new Set((j.ventas.lista||[]).filter(v=>diaDe(v.t)===j.hoy).map(v=>v.k));
   if(S.ventasVistas){ const nuevas = [...ids].filter(k=>!S.ventasVistas.has(k)); if(nuevas.length){ S.ventasNuevas = new Set(nuevas); const v = j.ventas.lista.find(x=>x.k===nuevas[0]); const L = j.despacho.lista||[], urg = L.filter(a=>a.grupo==="atrasado"||a.grupo==="hoy"), dPlan = urg.length ? j.hoy : (L[0] && L[0].dia_limite);
