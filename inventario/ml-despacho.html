@@ -164,6 +164,14 @@
   .err{background:var(--rob);color:var(--ro);padding:14px 16px;border-radius:12px}
   .toast{position:fixed;right:20px;bottom:20px;z-index:9998;background:var(--brand,#064E4D);color:var(--on-brand,#FFFDF7);border-left:5px solid var(--lime,#D4DF79);padding:13px 18px;border-radius:12px;font-size:14px;max-width:380px;animation:entraD .5s cubic-bezier(.2,1.2,.4,1);box-shadow:0 12px 40px rgba(10,30,28,.3)}
   .toast.mal{border-left-color:#C33A2E}
+  .toast.otro{border-left-color:var(--na,#D9731A)}
+  /* corte de ML (18/12/2026) */
+  .corte{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0 0;padding:12px 16px;border-radius:12px;border:1.5px dashed var(--pe2);background:var(--sof);font-size:14px;line-height:1.45}
+  .corte .ic{font-size:20px;line-height:1} .corte b{font-weight:700} .corte .otros{margin-left:auto;font-size:12px}
+  .sale{display:inline-block;font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap;margin-top:3px}
+  .sale.hoy{background:var(--vdb);color:var(--vd)} .sale.otro{background:var(--nab);color:var(--na)}
+  .feed .it.otro{opacity:.62}
+  .grp .nota-c{font-weight:400;color:var(--g1);font-size:12px}
   #confeti{position:fixed;inset:0;pointer-events:none;z-index:9997}
   /* entrada escalonada (sólo la primera vez) */
   .entra > *{animation:sube .6s cubic-bezier(.2,.8,.2,1) backwards}
@@ -300,6 +308,29 @@ const redondo = t => t ? new Date(Math.floor(Date.parse(t)/(5*MIN))*5*MIN).toISO
 const MKd = sid => (S.d && S.d.marcas && S.d.marcas[sid]) || {};
 const impresa = a => !!MKd(a.shipment_id).impresa;        // impresa según el Core (confirmada en papel), no según ML
 const escaneado = a => !!MKd(a.shipment_id).escaneado;    // pasó por el control de carga
+/* CORTE (18/12/2026, Diego: «no tiene que sumar las que entran fuera de ese horario como para entregar hoy»). El corte lo
+   pone ML por día (servidor: corte[] de /shipping/schedule); cada venta trae su día de despacho (SLA de ML), que es lo
+   que manda: las que no son del despacho que viene se muestran aparte, en naranja, y no entran en separar/armar. */
+const diaTxt = (k, r) => { r = r || S.d; return !k ? "" : k===r.hoy ? "hoy" : k===r.manana ? "mañana" : fDiaCorto.format(new Date(k+"T15:00:00Z")); };
+function envioDeVenta(k, j){ const L = ((j||S.d).despacho.lista) || []; k = String(k); return L.find(a=>String(a.pack_id||"")===k || (a.orden_ids||[]).map(String).includes(k)) || null; }
+function corteInfo(){
+  const c = S.d.corte || [], h = c.find(x=>x.d===S.d.hoy) || null, prox = c.find(x=>x.d>S.d.hoy && x.trabaja) || null;
+  const hhmm = new Date(ahora()).toLocaleTimeString("en-GB",{timeZone:TZ,hour:"2-digit",minute:"2-digit",hour12:false});
+  return { h, prox, paso: !!(h && h.trabaja && h.corte && hhmm >= h.corte) };
+}
+function franjaCorte(p){
+  if(!S.d.corte) return "";
+  const { h, prox, paso } = corteInfo();
+  const otros = p.L.filter(a=>!p.grupo.includes(a));
+  const diasO = [...new Set(otros.map(a=>a.dia_limite).filter(Boolean))].sort();
+  const sig = prox ? diaTxt(prox.d) : "el próximo día de despacho";
+  const txt = h && h.trabaja
+    ? (paso ? `El corte de hoy fue a las <b>${h.corte}</b>. Lo vendido hasta esa hora sale hoy; lo que entró después sale el <b>${esc(sig)}</b>: no lo armes hoy.`
+            : `Corte de hoy: <b>${h.corte}</b>. Lo que se venda hasta esa hora sale hoy; lo que entre después sale el <b>${esc(sig)}</b>.`)
+    : `Hoy Mercado Libre no retira.${prox ? ` Próximo despacho: <b>${esc(sig)}</b>, con corte a las <b>${prox.corte}</b>: lo vendido hasta esa hora sale ese día.` : ""}`;
+  const o = otros.length ? `<span class="chip na otros">${otros.length} ${pl(otros.length,"paquete")} para ${diasO.length ? diasO.map(k=>esc(diaTxt(k))).join(", ") : "otro día"} · no van ${p.esHoy?"hoy":"en este despacho"}</span>` : "";
+  return `<div class="corte"><span class="pill pe">Corte ML</span><div>${txt}</div>${o}</div>`;
+}
 const cuandoDe = t => { if(!t) return ""; const k = diaDe(t); return k===S.d.hoy ? "hoy" : k===S.d.manana ? "mañana" : fDiaCorto.format(new Date(t)); };
 
 /* ---------- pantalla ---------- */
@@ -311,12 +342,17 @@ function pintar(){
   const nG = p.grupo.length, nJ = pick.filter(x=>x.ent>=x.qty).length;
   const cuandoC = cuandoDe(p.cierre);
   const vHoy = (d.ventas.lista||[]).filter(v=>diaDe(v.t)===d.hoy);
+  const nOtros = p.L.filter(a=>!p.grupo.includes(a)).length;
+  const envV = {}; for(const v of vHoy) envV[v.k] = envioDeVenta(v.k);
+  const vSale = vHoy.filter(v=>envV[v.k] && p.grupo.includes(envV[v.k])).length, vOtro = vHoy.filter(v=>envV[v.k] && !p.grupo.includes(envV[v.k])).length;
+  const chipV = v => { const a = envV[v.k]; return !a ? "" : p.grupo.includes(a) ? `<br><span class="sale hoy">sale ${esc(cuandoC||"hoy")}</span>` : `<br><span class="sale otro">sale el ${esc(diaTxt(a.dia_limite))} · no va ${p.esHoy?"hoy":"en este despacho"}</span>`; };
   const uHoy = vHoy.reduce((a,v)=>a+(v.items||[]).reduce((b,i)=>b+(+i[1]||0),0),0);
   const racha = rachaATiempo(), tot14 = P.aTiempo14 + P.tarde14;
   const paso = (n, l, v, de, s) => `<div class="paso ${de && v>=de ? "hecho" : ""}"><div class="nro">${n}</div><div class="l">${l}</div><div class="v">${v}<small> / ${de}</small></div><div class="pb"><i style="width:${de?Math.round(v/de*100):0}%"></i></div><div class="s">${s}</div></div>`;
 
   cap.innerHTML = `<div class="${S.primera?"entra":""}">
     <section class="hero" id="hero"></section>
+    ${franjaCorte(p)}
     <div class="pasos">
       ${paso(1, "🖨️ Etiquetas impresas", p.impresas, p.conEtiq, p.conEtiq>p.impresas ? `faltan ${p.conEtiq-p.impresas}` : p.conEtiq ? "todas listas ✓" : nG ? "ML todavía no liberó las etiquetas" : "nada para imprimir")}
       ${paso(2, `🤝 Entregado a ${ARMA}`, nJ, pick.length, pick.length>nJ ? `tocá cada producto al pasárselo a ${ARMA}` : pick.length ? `${ARMA} tiene todo ✓` : "nada para separar")}
@@ -326,7 +362,7 @@ function pintar(){
     </div>
     <div class="dcols">
       <div>
-        <div class="sec"><span class="num">2</span><h2>Separá y entregá a ${ARMA}</h2><span class="aux">${cuandoC ? `para el despacho de ${esc(cuandoC)}` : ""}</span></div>
+        <div class="sec"><span class="num">2</span><h2>Separá y entregá a ${ARMA}</h2><span class="aux">${cuandoC ? `para el despacho de ${esc(cuandoC)}` : ""}${nOtros ? ` · no incluye ${nOtros} para otros días` : ""}</span></div>
         ${pick.length ? `<div class="pk-acc"><button class="dz-btn pe" id="lstImp">🖨️ Imprimir listado para separar</button>${pick.length>nJ?`<button class="dz-btn" id="entTodo">🤝 Entregué todo a ${ARMA}</button>`:""}<span class="nota">${pick.length>nJ ? `tocá cada producto cuando se lo pases a ${ARMA}` : `${ARMA} ya tiene todo para armar ✓`}</span></div>` : ""}
         ${pick.length ? `<div class="picks">${pick.map(x=>{ const ok = x.ent>=x.qty, par = x.ent>0 && !ok;
             return `<div class="pk ${ok?"listo":""} ${par?"parcial":""}" data-pk="${esc(x.k)}" title="${ok?`Entregado a ${ARMA}${x.entEn?" a las "+hora(x.entEn):""}. Tocá para desmarcar`:`Tocá cuando se lo pases a ${ARMA}`}">
@@ -334,7 +370,8 @@ function pintar(){
             ${par?`<div class="falta">faltan ${x.qty-x.ent}</div>`:""}<div class="cant">${x.qty}</div><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}<div class="pq">en ${x.paquetes} ${pl(x.paquetes,"paquete")}</div><div class="tick"><span>✓</span></div></div>`; }).join("")}</div>` : `<div class="vacio">No hay nada para separar 🎉</div>`}
         <div class="sec"><span class="num">·</span><h2>El día en números</h2></div>
         <div class="kpis">
-          <div class="kp"><div class="l">Ventas de hoy</div><div class="v" data-cnt="${vHoy.length}">${vHoy.length}</div><div class="s">${uHoy} ${pl(uHoy,"unidad","unidades")}</div></div>
+          <div class="kp"><div class="l">Paquetes para ${esc(cuandoC||"hoy")}</div><div class="v" data-cnt="${nG}">${nG}</div><div class="s">${nOtros ? `${nOtros} más para otros días` : "nada para otros días"}</div></div>
+          <div class="kp"><div class="l">Ventas de hoy</div><div class="v" data-cnt="${vHoy.length}">${vHoy.length}</div><div class="s">${vOtro ? `${vSale} salen ${esc(cuandoC||"hoy")} · ${vOtro} otro día` : `${uHoy} ${pl(uHoy,"unidad","unidades")}`}</div></div>
           <div class="kp"><div class="l">Despachadas hoy</div><div class="v" data-cnt="${P.despachadasHoy||0}">${P.despachadasHoy||0}</div><div class="s">${P.enCamino||0} en viaje al comprador</div></div>
           <div class="kp fuego"><div class="l">Racha a tiempo</div><div class="v"><span>🔥</span> ${racha}</div><div class="s">${pl(racha,"día seguido","días seguidos")} sin llegar tarde</div></div>
           <div class="kp"><div class="l">A tiempo · 14 días</div><div class="v">${tot14?Math.round(P.aTiempo14/tot14*100)+"%":"—"}</div><div class="s">${P.aTiempo14} a tiempo${P.tarde14?` · ${P.tarde14} tarde`:""}</div></div>
@@ -349,11 +386,11 @@ function pintar(){
     </div>
     <div class="dcols">
       <div>
-        <div class="sec"><span class="num">·</span><h2>Ventas de hoy</h2><span class="aux">${vHoy.length} ${pl(vHoy.length,"venta")}</span></div>
+        <div class="sec"><span class="num">·</span><h2>Ventas de hoy</h2><span class="aux">${vHoy.length} ${pl(vHoy.length,"venta")}${vOtro ? ` · ${vOtro} para otro día` : ""}</span></div>
         <div class="dcard">
           <h3>Ventas por hora</h3><div class="s">hoy · pasá el mouse por una barra para ver cuántas</div>
           ${barrasHoras(d)}
-          <div class="feed">${vHoy.length ? vHoy.map(v=>{ const it=(v.items||[]), id=it[0]&&it[0][3]; return `<div class="it ${S.ventasNuevas&&S.ventasNuevas.has(v.k)?"nueva":""}"><div class="h">${hora(v.t)}</div>${foto(id)?`<div class="f" style="background-image:url('${esc(foto(id))}')"></div>`:`<div class="f sin">🛒</div>`}<div class="p">${it.map(i=>`<b>${i[1]}×</b> ${esc(i[0])}${i[2]?` <small>(${esc(i[2])})</small>`:""}`).join("<br>")}<br><small>${esc(v.comprador||"")}</small></div></div>`; }).join("") : `<div class="vacio sinb">Todavía no hubo ventas hoy.</div>`}</div>
+          <div class="feed">${vHoy.length ? vHoy.map(v=>{ const it=(v.items||[]), id=it[0]&&it[0][3]; return `<div class="it ${S.ventasNuevas&&S.ventasNuevas.has(v.k)?"nueva":""} ${envV[v.k]&&!p.grupo.includes(envV[v.k])?"otro":""}"><div class="h">${hora(v.t)}</div>${foto(id)?`<div class="f" style="background-image:url('${esc(foto(id))}')"></div>`:`<div class="f sin">🛒</div>`}<div class="p">${it.map(i=>`<b>${i[1]}×</b> ${esc(i[0])}${i[2]?` <small>(${esc(i[2])})</small>`:""}`).join("<br>")}<br><small>${esc(v.comprador||"")}</small>${chipV(v)}</div></div>`; }).join("") : `<div class="vacio sinb">Todavía no hubo ventas hoy.</div>`}</div>
         </div>
       </div>
       <div>
@@ -467,6 +504,7 @@ function imprimirListado(p, pick){
   const G = p.grupo, cuando = cuandoDe(p.cierre), dia = p.cierre ? fDiaCorto.format(new Date(p.cierre)) : "";
   const xs = pick.slice().sort((a,b)=>a.titulo.localeCompare(b.titulo,"es"));
   const u = xs.reduce((a,x)=>a+x.qty,0);
+  const otros = p.L.filter(a=>!G.includes(a)), diasO = [...new Set(otros.map(a=>a.dia_limite).filter(Boolean))].sort().map(k=>diaTxt(k)).join(", ");
   const img = id => { const f = foto(id); return f ? `<img src="${esc(f.replace(/-I\.(webp|jpg|png)$/i,"-O.$1"))}" onerror="this.onerror=null;this.src='${esc(f)}'">` : ""; };
   const filas = xs.map((x,i)=>`<tr class="${x.ent>=x.qty?"ya":""}"><td class="ck"><span class="caja">${x.ent>=x.qty?"✓":""}</span></td><td class="ft">${img(x.item_id)}</td><td><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}</td><td class="q">${x.qty}</td><td class="pq">${x.paquetes}</td><td class="ck"><span class="caja">${x.ent>=x.qty?"✓":""}</span></td></tr>`).join("");
   const paqs = G.slice().sort((a,b)=>String(a.comprador||"").localeCompare(String(b.comprador||""))).map((a,i)=>`<div class="paq"><span class="caja"></span><div><b>${i+1}.</b> ${(a.items||[]).map(it=>`<b>${it.qty}×</b> ${esc(it.titulo)}${it.var?` <i>(${esc(it.var)})</i>`:""}`).join(" · ")}<div class="cl">${esc(a.comprador||"")} · envío ${a.shipment_id}</div></div></div>`).join("");
@@ -491,6 +529,7 @@ function imprimirListado(p, pick){
     <div class="top"><div><h1>Para separar · despacho de ${esc(cuando)}</h1><div class="sub">${esc(dia)}${p.cierre?` · cierre en el punto de entrega ${hora(p.cierre)} · todo listo antes de las ${hora(new Date(Date.parse(p.cierre)-30*MIN).toISOString())}`:""}</div></div>
       <div class="der">Droguería EyG · Mercado Libre<br>impreso ${esc(fDiaCorto.format(new Date(ahora())))} ${hora(new Date(ahora()).toISOString())}</div></div>
     <div class="tot"><b>${xs.length}</b> ${pl(xs.length,"producto")} · <b>${u}</b> ${pl(u,"unidad","unidades")} · <b>${G.length}</b> ${pl(G.length,"paquete")}</div>
+    ${otros.length ? `<div class="tot" style="border:1.5px dashed #111;padding:6px 8px">✂️ No incluye ${otros.length} ${pl(otros.length,"paquete")} vendidos después del corte: salen ${esc(diasO||"otro día")}. No los armes con este despacho.</div>` : ""}
     <table><thead><tr><th>Separado</th><th></th><th>Producto</th><th style="text-align:center">Cant.</th><th style="text-align:center">Paquetes</th><th>A ${esc(ARMA)}</th></tr></thead><tbody>${filas}</tbody></table>
     <h2>Detalle por paquete (para armar)</h2>${paqs}
     <div class="firma"><div>Entregó</div><div>Recibió (${esc(ARMA)})</div><div>Hora</div></div>
@@ -504,7 +543,8 @@ function paquetes(p){
   return ["atrasado","hoy","manana","proximos","sin_fecha"].map(g=>{
     const xs = p.L.filter(a=>a.grupo===g); if(!xs.length) return "";
     const lim = redondo(xs.map(a=>a.limite).filter(Boolean).sort()[0]);
-    return `<div class="grp"><span class="pill ${NOM[g][1]}">${NOM[g][0]}</span>${xs.length} ${pl(xs.length,"paquete")}${lim?` · cierre ${hora(lim)}`:""}</div>` + xs.map(a=>{
+    const fuera = xs.some(a=>!p.grupo.includes(a)), dias = [...new Set(xs.map(a=>a.dia_limite).filter(Boolean))].sort().map(k=>diaTxt(k)).join(", ");
+    return `<div class="grp"><span class="pill ${NOM[g][1]}">${NOM[g][0]}</span>${xs.length} ${pl(xs.length,"paquete")}${lim?` · cierre ${hora(lim)}`:""}${fuera?` <span class="nota-c">· salen ${esc(dias||"más adelante")}: no van ${p.esHoy?"hoy":"en este despacho"}</span>`:""}</div>` + xs.map(a=>{
       const arm = !!p.arm[a.shipment_id], puede = a.estado!=="pending";
       const fts = (a.items||[]).slice(0,3).map(i=>foto(i.item_id)?`<i style="background-image:url('${esc(foto(i.item_id))}')"></i>`:`<i class="sin">📦</i>`).join("");
       const etq = !puede ? `<span class="chip gr" title="Mercado Libre la libera más cerca de la fecha">etiqueta todavía no disponible</span>` : impresa(a) ? `<span class="chip ok clic" data-imp="${a.shipment_id}" data-on="0" title="Tocá para marcarla como NO impresa">🖨️ etiqueta impresa</span>` : `<span class="chip na clic" data-imp="${a.shipment_id}" data-on="1" title="Tocá si ya la imprimiste por otro lado">🖨️ sin imprimir</span>`;
@@ -724,10 +764,13 @@ document.addEventListener("keydown", e=>{
 });
 function avisarNuevas(j){
   const ids = new Set((j.ventas.lista||[]).filter(v=>diaDe(v.t)===j.hoy).map(v=>v.k));
-  if(S.ventasVistas){ const nuevas = [...ids].filter(k=>!S.ventasVistas.has(k)); if(nuevas.length){ S.ventasNuevas = new Set(nuevas); const v = j.ventas.lista.find(x=>x.k===nuevas[0]); aviso(`🛒 ¡Nueva venta! ${v&&v.items&&v.items[0]?v.items[0][1]+"× "+v.items[0][0]:""}${nuevas.length>1?` (y ${nuevas.length-1} más)`:""}`); } }
+  if(S.ventasVistas){ const nuevas = [...ids].filter(k=>!S.ventasVistas.has(k)); if(nuevas.length){ S.ventasNuevas = new Set(nuevas); const v = j.ventas.lista.find(x=>x.k===nuevas[0]); const L = j.despacho.lista||[], urg = L.filter(a=>a.grupo==="atrasado"||a.grupo==="hoy"), dPlan = urg.length ? j.hoy : (L[0] && L[0].dia_limite);
+      const a = envioDeVenta(nuevas[0], j), va = a && (a.grupo==="atrasado" || a.grupo==="hoy" || a.dia_limite===dPlan);
+      const extra = !a ? " · todavía sin día de despacho de ML" : va ? ` · va en el despacho de ${diaTxt(a.dia_limite, j)}: sumala` : ` · es para el despacho del ${diaTxt(a.dia_limite, j)}: NO la armes ahora`;
+      aviso(`🛒 ¡Nueva venta! ${v&&v.items&&v.items[0]?v.items[0][1]+"× "+v.items[0][0]:""}${nuevas.length>1?` (y ${nuevas.length-1} más)`:""}${extra}`, false, a && !va ? "otro" : ""); } }
   S.ventasVistas = ids;
 }
-function aviso(t, mal){ document.querySelectorAll(".toast").forEach(x=>x.remove()); const a = document.createElement("div"); a.className = "toast"+(mal?" mal":""); a.textContent = t; document.body.appendChild(a); setTimeout(()=>a.remove(), mal?9000:5000); }
+function aviso(t, mal, cls){ document.querySelectorAll(".toast").forEach(x=>x.remove()); const a = document.createElement("div"); a.className = "toast"+(mal?" mal":"")+(cls?" "+cls:""); a.textContent = t; document.body.appendChild(a); setTimeout(()=>a.remove(), mal||cls?9000:5000); }
 function festejar(t){
   aviso(t);
   if(matchMedia("(prefers-reduced-motion: reduce)").matches) return;
