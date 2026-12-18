@@ -635,6 +635,18 @@ window.EYG = (function(){
       roles:["comercial","lider"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"comunicaciones/whatsapp.html"},
+    /* Mi WhatsApp (18/12/2026): el número PROPIO de cada comercial en coexistencia
+       (sigue en su celular con WhatsApp Business). Chats, sin responder y
+       difusiones SOLO por plantilla aprobada (con topes que cuidan la línea:
+       el número de Claudia lo bloqueó WhatsApp por mandar ofertas a mano).
+       Datos en wspc_* (RLS por número con wspc_puede); Meta → wspc-webhook.
+       NO pasa por Odoo ni por el bot. En pruebas: para habilitar a una comercial,
+       sumar "miwsp" a sus modulos_extra (el candado de comerciales lo respeta). */
+    {key:"miwsp", dept:"comercial", cat:"Comercial", ico:"📲", titulo:"Mi WhatsApp",
+      desc:"Tu número de WhatsApp en el Core, sin dejar el celular: quién espera respuesta, tus chats y las ofertas a tu cartera por plantilla oficial.",
+      roles:["comercial","lider"], ready:true,
+      pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
+      path:()=>"comercial/mi-whatsapp.html"},
     /* Plataformas: cómo nos va en los portales de compras de salud (Bionexo, y
        más adelante Portada Salud). Los dos números que manda el tablero miden
        cosas distintas y se arreglan al revés: la TASA DE RESPUESTA (renglones
