@@ -115,6 +115,8 @@
   .pk.listo{border-color:var(--vd)} .pk.listo .tick{display:flex} .pk.listo .ft,.pk.listo .nm{opacity:.4}
   .pk .falta{position:absolute;right:8px;top:8px;font-size:11px;font-weight:600;padding:3px 7px;border-radius:8px;background:var(--nab);color:var(--na)}
   .pk.parcial{border-color:var(--na)}
+  .pk.sobra{border-color:var(--ro)} .pk.sobra .falta{background:var(--rob);color:var(--ro)} .pk.sobra .tick{display:none} .pk.sobra .ft,.pk.sobra .nm{opacity:1}
+  .paq.cancelada{border-color:var(--ro);background:var(--rob)} .paq.cancelada .pr{text-decoration:line-through;opacity:.7}
   .pk-acc{display:flex;gap:8px;flex-wrap:wrap;margin:-4px 0 12px} .pk-acc .nota{font-size:12px;color:var(--g1);align-self:center}
   /* paquetes */
   .grp{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:13px;font-weight:600}
@@ -166,10 +168,6 @@
   .toast.mal{border-left-color:#C33A2E}
   .toast.otro{border-left-color:var(--na,#D9731A)}
   /* ventas canceladas (18/12/2026) */
-  .cnc{border:1.5px solid var(--ro);background:var(--rob);border-radius:14px;padding:12px 16px;margin:12px 0 4px}
-  .cnc h3{margin:0 0 2px;font-size:15px;color:var(--ro)} .cnc .sub{font-size:12px;color:var(--g1);margin-bottom:6px}
-  .cnc .fila{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid rgba(195,58,46,.18)}
-  .cnc .fila .p{flex:1;min-width:0;font-size:13px} .cnc .fila small{color:var(--g1)} .cnc .fila .dz-btn{flex-shrink:0;font-size:12px;padding:6px 12px}
   /* corte de ML (18/12/2026) */
   .corte{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0 0;padding:12px 16px;border-radius:12px;border:1.5px dashed var(--pe2);background:var(--sof);font-size:14px;line-height:1.45}
   .corte .ic{font-size:20px;line-height:1} .corte b{font-weight:700} .corte .otros{margin-left:auto;font-size:12px}
@@ -336,15 +334,6 @@ function corteInfo(){
    pero puede estar separada o armada. Se muestra en rojo (las canceladas de hoy y ayer que no salieron) hasta que
    alguien toca «Listo, devuelto»; al aparecer una nueva, aviso con sonido. */
 const cancPend = () => ((S.d && S.d.despacho.canceladas) || []).filter(c=>!MKd(c.shipment_id).cancelOk);
-function bloqueCanceladas(){
-  const C = cancPend(); if(!C.length) return "";
-  return `<div class="cnc"><h3>🚫 ${C.length===1 ? "Venta cancelada: no la despaches" : C.length+" ventas canceladas: no las despaches"}</h3>
-    <div class="sub">Si ya la separaste o la armaste, desarmala y devolvé el producto al estante. Después tocá «Listo, devuelto».</div>
-    ${C.map(c=>{ const m = MKd(c.shipment_id), est = m.escaneado ? "estaba escaneada para cargar: sacala de la carga" : m.armado ? "estaba armada: desarmala" : m.impresa ? "tenía la etiqueta impresa: tirala" : "";
-      return `<div class="fila"><div class="p">${(c.items||[]).map(i=>`<b>${i.qty}×</b> ${esc(i.titulo)}${i.var?` <small>(${esc(i.var)})</small>`:""}`).join("<br>")}
-        <br><small>👤 ${esc(c.comprador||"")} · cancelada ${diaDe(c.cancelada)===S.d.hoy?"hoy":esc(fDiaCorto.format(new Date(c.cancelada)))} ${hora(c.cancelada)}${c.quien==="buyer"?" por el comprador":""} · envío ${c.shipment_id}${est?` · <b style="color:var(--ro)">${est}</b>`:""}</small></div>
-        <button class="dz-btn" data-cok="${c.shipment_id}">Listo, devuelto</button></div>`; }).join("")}</div>`;
-}
 async function cancelOk(sid){
   const M = S.d.marcas ||= {}; M[sid] = Object.assign({}, M[sid], { cancelOk:{ en:new Date().toISOString() } }); pintar();
   try{ const r = await llamar("cancelada_ok",{shipment_id:Number(sid)}); const j = await r.json(); if(!r.ok||!j.ok) throw new Error(j.error||("HTTP "+r.status)); }
@@ -370,7 +359,7 @@ function pintar(){
   const cap = document.getElementById("cap"); if(!cap) return;
   if(!S.d){ cap.innerHTML = S.err ? `<div class="err"><b>No pude leer Mercado Libre.</b> ${esc(S.err)} <button class="dz-btn" onclick="cargar(true)">Reintentar</button></div>` : `<div class="spin"></div>`; return; }
   const d = S.d, P = d.despacho, p = plan();
-  const pick = productos(p.grupo), dDesp = diaDesp(p);
+  const pick = productos(p.grupo), sob = sobrantes(p.grupo), dDesp = diaDesp(p);
   const nG = p.grupo.length, nJ = pick.filter(x=>x.ent>=x.qty).length;
   const cuandoC = cuandoDe(p.cierre);
   const vHoy = (d.ventas.lista||[]).filter(v=>diaDe(v.t)===d.hoy);
@@ -385,7 +374,6 @@ function pintar(){
   cap.innerHTML = `<div class="${S.primera?"entra":""}">
     <section class="hero" id="hero"></section>
     ${franjaCorte(p)}
-    ${bloqueCanceladas()}
     <div class="pasos">
       ${paso(1, "🖨️ Etiquetas impresas", p.impresas, p.conEtiq, p.conEtiq>p.impresas ? `faltan ${p.conEtiq-p.impresas}` : p.conEtiq ? "todas listas ✓" : nG ? "ML todavía no liberó las etiquetas" : "nada para imprimir")}
       ${paso(2, `🤝 Entregado a ${ARMA}`, nJ, pick.length, pick.length>nJ ? `tocá cada producto al pasárselo a ${ARMA}` : pick.length ? `${ARMA} tiene todo ✓` : "nada para separar")}
@@ -397,10 +385,10 @@ function pintar(){
       <div>
         <div class="sec"><span class="num">2</span><h2>Separá y entregá a ${ARMA}</h2><span class="aux">${cuandoC ? `para el despacho de ${esc(cuandoC)}` : ""}${nOtros ? ` · no incluye ${nOtros} para otros días` : ""}</span></div>
         ${pick.length ? `<div class="pk-acc"><button class="dz-btn pe" id="lstImp">🖨️ Imprimir listado para separar</button>${pick.length>nJ?`<button class="dz-btn" id="entTodo">🤝 Entregué todo a ${ARMA}</button>`:""}<span class="nota">${pick.length>nJ ? `tocá cada producto cuando se lo pases a ${ARMA}` : `${ARMA} ya tiene todo para armar ✓`}</span></div>` : ""}
-        ${pick.length ? `<div class="picks">${pick.map(x=>{ const ok = x.ent>=x.qty, par = x.ent>0 && !ok;
-            return `<div class="pk ${ok?"listo":""} ${par?"parcial":""}" data-pk="${esc(x.k)}" title="${ok?`Entregado a ${ARMA}${x.entEn?" a las "+hora(x.entEn):""}. Tocá para desmarcar`:`Tocá cuando se lo pases a ${ARMA}`}">
+        ${pick.length || sob.length ? `<div class="picks">${[...pick, ...sob].map(x=>{ const so = x.sobra>0, ok = !so && x.ent>=x.qty, par = x.ent>0 && x.ent<x.qty;
+            return `<div class="pk ${so?"sobra":ok?"listo":""} ${par?"parcial":""}" data-pk="${esc(x.k)}" title="${so?`${ARMA} tiene ${x.ent} y hacen falta ${x.qty}: se canceló una venta (o pasó a otro día). Devolvé ${x.sobra} al estante y tocá acá`:ok?`Entregado a ${ARMA}${x.entEn?" a las "+hora(x.entEn):""}. Tocá para desmarcar`:`Tocá cuando se lo pases a ${ARMA}`}">
             ${foto(x.item_id)?`<div class="ft" style="background-image:${fotoGrande(x.item_id)}"></div>`:`<div class="ft sin">📦</div>`}
-            ${par?`<div class="falta">faltan ${x.qty-x.ent}</div>`:""}<div class="cant">${x.qty}</div><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}<div class="pq">en ${x.paquetes} ${pl(x.paquetes,"paquete")}</div><div class="tick"><span>✓</span></div></div>`; }).join("")}</div>` : `<div class="vacio">No hay nada para separar 🎉</div>`}
+            ${so?`<div class="falta">sobra ${x.sobra} · devolvé al estante</div>`:par?`<div class="falta">faltan ${x.qty-x.ent}</div>`:""}<div class="cant">${x.qty}</div><div class="nm">${esc(x.titulo)}</div>${x.var?`<div class="vr">${esc(x.var)}</div>`:""}<div class="pq">en ${x.paquetes} ${pl(x.paquetes,"paquete")}</div><div class="tick"><span>✓</span></div></div>`; }).join("")}</div>` : `<div class="vacio">No hay nada para separar 🎉</div>`}
         <div class="sec"><span class="num">·</span><h2>El día en números</h2></div>
         <div class="kpis">
           <div class="kp"><div class="l">Paquetes para ${esc(cuandoC||"hoy")}</div><div class="v" data-cnt="${nG}">${nG}</div><div class="s">${nOtros ? `${nOtros} más para otros días` : "nada para otros días"}</div></div>
@@ -414,7 +402,7 @@ function pintar(){
       <div>
         <div class="sec"><span class="num">3</span><h2>Armá los paquetes</h2><span class="aux">${p.L.length} ${pl(p.L.length,"paquete")} esperando</span></div>
         ${p.L.length ? `<div class="pills-acc"><button class="dz-btn pe" id="impSel" ${S.sel.size?"":"disabled"}>🖨️ Imprimir ${S.sel.size||""} ${pl(S.sel.size,"seleccionada","seleccionadas")}</button>${p.sinImp.length?`<button class="dz-btn" id="selTodo">Marcar las ${p.sinImp.length} sin imprimir</button>`:""}</div>` : ""}
-        ${paquetes(p) || `<div class="vacio">No hay paquetes esperando despacho 🎉</div>`}
+        ${paquetesCancelados()}${paquetes(p) || `<div class="vacio">No hay paquetes esperando despacho 🎉</div>`}
       </div>
     </div>
     <div class="dcols">
@@ -438,7 +426,9 @@ function pintar(){
   </div>`;
   S.primera = false; S.ventasNuevas = null;
   pintarHero(); contar(cap); tips(cap);
-  cap.querySelectorAll("[data-pk]").forEach(el=>el.onclick=()=>{ const x = pick.find(y=>y.k===el.dataset.pk); if(x) entregar(dDesp, [x], !(x.ent>=x.qty)); });
+  cap.querySelectorAll("[data-pk]").forEach(el=>el.onclick=()=>{ const x = [...pick, ...sob].find(y=>y.k===el.dataset.pk); if(!x) return;
+    if(x.sobra>0){ entregar(dDesp, [x], x.qty>0); aviso(`✓ Devuelto al estante: ${x.sobra} ${x.titulo}`); return; }   // devuelto: lo entregado queda igual a lo que hace falta
+    entregar(dDesp, [x], !(x.ent>=x.qty)); });
   const bl = document.getElementById("lstImp"); if(bl) bl.onclick = ()=>imprimirListado(p, pick);
   const bt2 = document.getElementById("entTodo"); if(bt2) bt2.onclick = async ()=>{
     const faltan = pick.filter(x=>x.ent<x.qty), u = faltan.reduce((a,x)=>a+x.qty-x.ent,0);
@@ -515,8 +505,19 @@ function productos(grupo){
   // mismo producto físico aunque venga de dos publicaciones distintas: se agrupa por título + variante
   for(const a of grupo) for(const it of a.items||[]){ const k = String(it.titulo||it.item_id).trim().toLowerCase().replace(/\s+/g," ")+"|"+String(it.var||"").trim().toLowerCase(); (m[k] ||= { k, item_id:it.item_id, titulo:it.titulo, var:it.var, qty:0, paquetes:0 }).qty += it.qty; m[k].paquetes++; }
   const E = (S.d.entregas||{})[diaDesp(plan())] || {};
-  for(const x of Object.values(m)){ const e = E[x.k]; x.ent = e ? e.qty : 0; x.entEn = e && e.en; }
+  for(const x of Object.values(m)){ const e = E[x.k]; x.ent = e ? e.qty : 0; x.entEn = e && e.en; x.sobra = Math.max(0, x.ent - x.qty - (salieronHoy()[x.k]||0)); }
   return Object.values(m).sort((a,b)=>b.qty-a.qty);
+}
+/* lo que ya salió hoy (p. ej. un Flex que se llevaron temprano): Leo lo recibió y ya no está en la lista, no «sobra» */
+const claveProd = (t, v) => String(t||"").trim().toLowerCase().replace(/\s+/g," ")+"|"+String(v||"").trim().toLowerCase();
+function salieronHoy(){ const o = {}; for(const x of (S.d.despacho.despachadasLista||[])) if(x.despacho && diaDe(x.despacho)===S.d.hoy) for(const i of x.items||[]){ const k = claveProd(i[0], i[2]); o[k] = (o[k]||0) + (+i[1]||0); } return o; }
+/* CANCELADAS EN «SEPARÁ» (18/12/2026, Diego: «no puedo saber si en la suma de productos a preparar está incluida esa
+   cancelada»). La suma de cada producto es SIEMPRE sólo lo vigente: una venta cancelada sale sola de la cuenta. Si Leo
+   ya había recibido ese producto, la tarjeta muestra «sobra N · devolvé al estante» (y si no queda ninguna venta de ese
+   producto, aparece con 0). Al tocarla se da por devuelto: lo entregado queda igual a lo que hace falta. */
+function sobrantes(grupo){
+  const E = (S.d.entregas||{})[diaDesp(plan())] || {}, ya = new Set(productos(grupo).map(x=>x.k));
+  return Object.entries(E).filter(([k,e])=>!ya.has(k) && e && e.qty>0).map(([k,e])=>({ k, item_id:e.item_id, titulo:e.titulo||k.split("|")[0], var:e.var, qty:0, paquetes:0, ent:e.qty, entEn:e.en, sobra:e.qty - (salieronHoy()[k]||0) })).filter(x=>x.sobra>0);
 }
 /* el despacho se identifica por su día de cierre (lo que se separa para ese viaje al punto de entrega) */
 function diaDesp(p){ return p.cierre ? diaDe(p.cierre) : S.d.hoy; }
@@ -573,6 +574,17 @@ function imprimirListado(p, pick){
   w.document.close();
 }
 
+function paquetesCancelados(){
+  const C = cancPend().filter(c=>{ const m = MKd(c.shipment_id); return m.armado || m.impresa || m.escaneado || (S.d.armados||{})[c.shipment_id]; });
+  if(!C.length) return "";
+  return `<div class="grp"><span class="pill ro">Canceladas</span>${C.length} ${pl(C.length,"paquete")} <span class="nota-c">· no se cuentan: desarmalas y devolvé el producto al estante</span></div>` + C.map(c=>{ const m = MKd(c.shipment_id);
+    const hizo = [m.escaneado?"escaneada":"", (m.armado||(S.d.armados||{})[c.shipment_id])?"armada":"", m.impresa?"etiqueta impresa (tirala)":""].filter(Boolean).join(" · ");
+    const fts = (c.items||[]).slice(0,3).map(i=>foto(i.item_id)?`<i style="background-image:url('${esc(foto(i.item_id))}')"></i>`:`<i class="sin">📦</i>`).join("");
+    return `<div class="paq cancelada"><span></span><div class="fts">${fts}</div>
+      <div><div class="pr">${(c.items||[]).map(i=>`<b>${i.qty}</b>${esc(i.titulo)}${i.var?` <small>(${esc(i.var)})</small>`:""}`).join("<br>")}</div>
+        <div class="mt"><span class="chip ro">🚫 venta cancelada</span>${hizo?`<span>${esc(hizo)}</span>`:""}<span>👤 ${esc(c.comprador||"")}</span><span>envío ${c.shipment_id}</span></div></div>
+      <button class="arm" data-cok="${c.shipment_id}"><span class="bx"></span>Ya la desarmé</button></div>`; }).join("");
+}
 function paquetes(p){
   const d = S.d, NOM = { atrasado:["Atrasados","ro"], hoy:["Hoy","na"], manana:["Mañana","pe"], proximos:["Después","gr"], sin_fecha:["Sin fecha de ML","gr"] };
   return ["atrasado","hoy","manana","proximos","sin_fecha"].map(g=>{
@@ -820,7 +832,7 @@ document.addEventListener("keydown", e=>{
 function avisarCanceladas(j){
   const C = (j.despacho.canceladas||[]), ids = new Set(C.map(c=>String(c.shipment_id)));
   if(S.cancVistas){ const n = C.filter(c=>!S.cancVistas.has(String(c.shipment_id)) && !((j.marcas||{})[c.shipment_id]||{}).cancelOk);
-    if(n.length){ const c = n[0], it = (c.items||[])[0]; aviso(`🚫 Se canceló una venta: ${it?it.qty+"× "+it.titulo:""}${n.length>1?` (y ${n.length-1} más)`:""}. No la despaches; si ya la separaste, devolvé el producto al estante.`, true); sonar("bad"); } }
+    if(n.length){ const c = n[0], it = (c.items||[])[0]; aviso(`🚫 Se canceló una venta: ${it?it.qty+"× "+it.titulo:""}${n.length>1?` (y ${n.length-1} más)`:""}. Ya se sacó de lo que hay que preparar; si ya la separaste o la armaste, devolvé el producto al estante.`, true); sonar("bad"); } }
   S.cancVistas = ids;
 }
 function avisarNuevas(j){
