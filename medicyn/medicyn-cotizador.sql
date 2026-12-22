@@ -63,7 +63,11 @@ begin
     v_num   := substring(v_conc from '^([0-9]+(\.[0-9]+)?)');
     -- Grafías de la droga (alopurinol / allopurinol): la del renglón y las que mandó la edge.
     select array_agg(distinct lower(btrim(t))) into v_terms
-      from (select v_droga t union all select jsonb_array_elements_text(coalesce(it -> 'grafias', '[]'::jsonb))) z
+      from (select v_droga t union all select jsonb_array_elements_text(coalesce(it -> 'grafias', '[]'::jsonb))
+            union all select w from regexp_split_to_table(lower(v_marca), '\s+') w where length(w) >= 5
+            -- Grafías: alopurinol/allopurinol, etc.
+            union all select regexp_replace(w, '([aeiou])l([aeiou])', '\1ll\2', 'g') from regexp_split_to_table(lower(v_marca || ' ' || v_droga), '\s+') w where length(w) >= 5
+            union all select replace(w, 'll', 'l') from regexp_split_to_table(lower(v_marca || ' ' || v_droga), '\s+') w where length(w) >= 5) z
      where btrim(t) <> '';
 
     -- 1) Por marca (el nombre del catálogo arranca con la marca). 2) Si no hay, por droga.
@@ -73,6 +77,27 @@ begin
         select c.id from catalogo c
          where c.activo and (upper(c.nombre) like v_marca || ' %' or upper(split_part(c.nombre, ' - ', 1)) = v_marca)
          limit 120) c;
+      -- Marca escrita a medias ("Aspirina PREVEN" → ASPIRINA PREVENT).
+      if v_ids is null and length(v_marca) >= 6 then
+        select array_agg(c.id) into v_ids from (
+          select c.id from catalogo c where c.activo and upper(c.nombre) like v_marca || '%' limit 120) c;
+      end if;
+      -- Si escribió marca y droga juntas ("Gastec Omeprazol"), probar con las primeras palabras.
+      if v_ids is null and position(' ' in v_marca) > 0 then
+        declare v_w text[] := regexp_split_to_array(v_marca, '\s+'); v_k int;
+        begin
+          for v_k in reverse array_length(v_w, 1) - 1 .. 1 loop
+            exit when v_ids is not null;
+            continue when length(array_to_string(v_w[1:v_k], ' ')) < 4;
+            select array_agg(c.id) into v_ids from (
+              select c.id from catalogo c
+               where c.activo and (upper(c.nombre) like array_to_string(v_w[1:v_k], ' ') || ' %'
+                                   or upper(split_part(c.nombre, ' - ', 1)) = array_to_string(v_w[1:v_k], ' '))
+               limit 120) c;
+            if v_ids is not null then v_marca := array_to_string(v_w[1:v_k], ' '); end if;
+          end loop;
+        end;
+      end if;
     end if;
     if v_ids is null and coalesce(array_length(v_terms, 1), 0) > 0 then
       select array_agg(c.id) into v_ids from (
