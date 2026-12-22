@@ -686,8 +686,8 @@ window.EYG = (function(){
       desc:"Para el equipo de Medycin: alta y modificación de afiliados con todos sus datos (documento, afiliación, contacto, domicilio de entrega, responsable y médico), sus medicamentos y el historial de cambios.",
       roles:["direccion","medycin"], ready:true, path:()=>"medicyn/afiliados.html"},
     {key:"medycin_medy", dept:"medycin", cat:"IPAM Salud - Medycin", ico:"💬", titulo:"Asistente Medy (WhatsApp)",
-      desc:"Las charlas de los afiliados con Medy y los pedidos que tomó para resolver. Hoy se consulta desde WhatsApp, en modo interno.",
-      roles:["direccion"], ready:false, path:()=>"medicyn/index.html"},
+      desc:"Todas las charlas del WhatsApp de Medy, con sus fotos: leer, contestar a mano y encender o apagar a Medy para los afiliados.",
+      roles:["direccion","medycin"], ready:true, path:()=>"medicyn/medy.html"},
     /* Mercado Libre: la cuenta de ML de EyG (BG20241203094615) al centavo — cada venta con lo
        que descontó ML, cada publicación con su costo del MOTOR DE PRECIOS y su ganancia. Los datos
        vienen de Vendra (donde está conectada la cuenta) por la función ml-vendra; el vínculo

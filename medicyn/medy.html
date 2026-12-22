@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Asistente Medy · IPAM Salud - Medycin</title>
+<link rel="icon" type="image/png" href="img/isotipo.png">
+<meta name="robots" content="noindex, nofollow">
+<style>
+  /* Asistente Medy (WhatsApp 341 503-3943): la bandeja con TODAS las charlas, como
+     se ven en WhatsApp. Desde acá se lee cada charla con sus fotos, se contesta a
+     mano (Medy queda en pausa en ese chat) y se enciende o apaga a Medy para los
+     afiliados. Los datos vienen de medicyn-medy.sql; contestar y ver las fotos pasa
+     por la edge function medicyn-wsp. Se actualiza sola cada 10 segundos. */
+  *{box-sizing:border-box}
+  button,textarea{font:inherit;color:inherit}
+  .cab{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+  .cab h1{font-size:23px;margin:0;color:var(--ipam-osc);font-weight:600}
+  .cab .sub{color:var(--gris);font-size:13px}
+  .esp{flex:1}
+  .btn{border:1px solid var(--linea);background:#fff;color:var(--ipam-osc);border-radius:9px;padding:7px 13px;font-weight:600;cursor:pointer;font-size:13px;text-decoration:none;white-space:nowrap}
+  .btn:hover{background:var(--suave)}
+  .btn.prim{background:var(--ipam);border-color:var(--ipam);color:#fff}
+  .btn.prim:hover{background:var(--ipam-osc)}
+  .btn:disabled{opacity:.55;cursor:default}
+  .btn.ok{color:var(--okc);border-color:#b9dfc9}
+  .btn.peligro{color:var(--err);border-color:#e7b7b7}
+  .error{background:var(--errf);color:var(--err);border-radius:10px;padding:12px 14px;margin:10px 0}
+  .chip{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .cok{background:var(--okf);color:var(--okc)} .cbad{background:var(--errf);color:var(--err)} .cwarn{background:var(--ambf);color:var(--amb)}
+  .cgris{background:#eef1f4;color:var(--gris)} .cazul{background:var(--suave);color:var(--ipam-osc)}
+
+  /* estado de Medy */
+  .estado{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--linea);border-radius:12px;padding:8px 12px;font-size:13px}
+  .estado.on{border-color:#b9dfc9;background:linear-gradient(#fff,#f3fbf6)}
+  .estado.off{border-color:#efd3a3;background:linear-gradient(#fff,#fffaf1)}
+  .estado b{color:var(--ipam-osc)}
+  .punto{width:9px;height:9px;border-radius:50%;flex:none;background:var(--amb)}
+  .estado.on .punto{background:var(--okc)}
+
+  /* bandeja */
+  .bandeja{display:grid;grid-template-columns:350px minmax(0,1fr);background:#fff;border:1px solid var(--linea);border-radius:14px;overflow:hidden;height:calc(100vh - 190px);min-height:480px}
+  .lista{border-right:1px solid var(--linea);display:flex;flex-direction:column;min-height:0}
+  .filtros{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--linea);flex-wrap:wrap}
+  .filtros button{border:1px solid var(--linea);background:#fff;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:600;color:var(--gris);cursor:pointer}
+  .filtros button.on{background:var(--ipam);border-color:var(--ipam);color:#fff}
+  .filtros button .c{margin-left:4px;opacity:.85}
+  .buscar{margin:0 10px 8px;width:calc(100% - 20px);border:1px solid var(--linea);border-radius:9px;padding:7px 10px;font-size:13px}
+  .items{overflow:auto;flex:1}
+  .it{display:flex;gap:10px;padding:10px 12px;border-top:1px solid #edf1f5;cursor:pointer;align-items:flex-start}
+  .it:hover{background:var(--suave2)}
+  .it.on{background:var(--suave)}
+  .av{width:36px;height:36px;border-radius:50%;background:var(--suave);color:var(--ipam-osc);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;flex:none}
+  .it .cu{flex:1;min-width:0}
+  .it .t{display:flex;gap:6px;align-items:baseline}
+  .it .t .n{font-weight:600;font-size:13.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .it .t .h{font-size:11.5px;color:var(--gris);white-space:nowrap}
+  .it .m{font-size:12.5px;color:var(--gris);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+  .it .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+  .badge{background:var(--okc);color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 7px;margin-left:2px}
+  .vacio{color:var(--gris);font-size:13.5px;padding:18px}
+
+  /* charla */
+  .charla{display:flex;flex-direction:column;min-height:0;background:#eef2f5}
+  .ch-cab{background:#fff;border-bottom:1px solid var(--linea);padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .ch-cab .q{flex:1;min-width:200px}
+  .ch-cab .q .n{font-weight:600;font-size:15px;color:var(--tinta)}
+  .ch-cab .q .s{font-size:12.5px;color:var(--gris);margin-top:1px}
+  .ch-cab .q .s a{color:var(--ipam)}
+  .volver{display:none}
+  .msgs{flex:1;overflow:auto;padding:14px 18px;display:flex;flex-direction:column;gap:6px}
+  .dia{align-self:center;background:#fff;color:var(--gris);font-size:11.5px;font-weight:600;border-radius:8px;padding:3px 10px;margin:8px 0 4px;box-shadow:0 1px 1px rgba(0,0,0,.04)}
+  .b{max-width:72%;border-radius:12px;padding:7px 10px 5px;font-size:13.5px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 1px 1px rgba(0,0,0,.05)}
+  .b.ent{align-self:flex-start;background:#fff;border-top-left-radius:4px}
+  .b.sal{align-self:flex-end;background:#dcecf8;border-top-right-radius:4px}
+  .b.per{background:#dff3e6}
+  .b .de{font-size:11.5px;font-weight:700;color:var(--ipam-osc);margin-bottom:2px}
+  .b.per .de{color:var(--okc)}
+  .b .pie{font-size:11px;color:var(--gris);text-align:right;margin-top:3px;white-space:nowrap}
+  .b .aviso{color:var(--amb);font-size:12.5px}
+  .adj img{display:block;max-width:280px;max-height:320px;border-radius:8px;margin:2px 0 4px;cursor:zoom-in;background:#f3f5f7}
+  .adj .ph{width:220px;height:140px;border-radius:8px;background:#f3f5f7;display:flex;align-items:center;justify-content:center;color:var(--gris);font-size:12.5px;margin:2px 0 4px;text-align:center;padding:8px}
+  .adj a{color:var(--ipam);font-weight:600}
+  .nota{background:var(--ambf);color:var(--amb);font-size:12.5px;padding:7px 14px;border-top:1px solid #efd3a3}
+  .escribir{background:#fff;border-top:1px solid var(--linea);padding:10px 12px;display:flex;gap:8px;align-items:flex-end}
+  .escribir textarea{flex:1;border:1px solid var(--linea);border-radius:10px;padding:8px 10px;font-size:13.5px;resize:none;min-height:40px;max-height:160px}
+  .escribir textarea:disabled{background:#f5f7f9}
+  .sin{flex:1;display:flex;align-items:center;justify-content:center;color:var(--gris);font-size:14px;text-align:center;padding:30px}
+  .zoom{position:fixed;inset:0;background:rgba(10,20,30,.82);display:flex;align-items:center;justify-content:center;z-index:50;cursor:zoom-out}
+  .zoom img{max-width:94vw;max-height:94vh;border-radius:8px}
+  .modal{position:fixed;inset:0;background:rgba(10,20,30,.45);display:flex;align-items:center;justify-content:center;z-index:55;padding:16px}
+  .caja-m{background:#fff;border-radius:14px;padding:18px 20px;max-width:440px;box-shadow:0 10px 40px rgba(0,0,0,.2)}
+  .caja-m h3{margin:0 0 8px;color:var(--ipam-osc);font-size:17px}
+  .caja-m p{margin:0 0 14px;font-size:14px;line-height:1.45;color:var(--tinta)}
+  .caja-m .acc{display:flex;gap:8px;justify-content:flex-end}
+  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--okc);color:#fff;padding:10px 18px;border-radius:10px;font-weight:600;z-index:60;box-shadow:0 6px 20px rgba(0,0,0,.18)}
+  .toast.mal{background:var(--err)}
+
+  @media (max-width:860px){
+    .bandeja{grid-template-columns:1fr;height:calc(100vh - 170px)}
+    .bandeja.abierta .lista{display:none}
+    .bandeja:not(.abierta) .charla{display:none}
+    .volver{display:inline-block}
+    .b{max-width:88%}
+  }
+</style>
+<link rel="stylesheet" href="medycin.css?v=1">
+</head>
+<body>
+<div id="mx-top"></div>
+<main id="app" class="mx-main"><div class="mx-cargando"><div class="mx-spin"></div>Cargando…</div></main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="../assets/core.js?v=138"></script>
+<script src="medycin.js?v=3"></script>
+<script>
+const ROLES_OK = ["admin", "direccion", "medycin"];
+const CADA = 10;   // segundos entre actualizaciones
+const esc = EYG.esc;
+const app = document.getElementById("app");
+const S = {d: null, tel: null, chat: null, chatDe: null, filtro: "todas", q: "", ocupado: false, enviando: false, error: null, fotos: {}, timer: null};
+
+const sb = () => EYG.supa();
+const limpiarError = m => String(m || "").replace(/^.*?ERROR:\s*/, "").replace(/\s*\(SQLSTATE.*$/, "");
+async function rpc(nombre, args){
+  const {data, error} = await sb().rpc(nombre, args || {});
+  if (error) throw new Error(limpiarError(error.message));
+  return data;
+}
+async function fnMedy(body){
+  const {data, error} = await sb().functions.invoke("medicyn-wsp", {body});
+  if (error) {
+    let m = error.message;
+    try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (e) {}
+    throw new Error(m);
+  }
+  if (data && data.error) throw new Error(data.error);
+  return data;
+}
+function toast(t, mal){ const d = document.createElement("div"); d.className = "toast" + (mal ? " mal" : ""); d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), mal ? 6000 : 2600); }
+const iniciales = s => String(s || "?").replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase() || "?";
+const telefono = t => { t = String(t || ""); return t.length > 6 ? "+" + t.slice(0, -8) + " " + t.slice(-8, -4) + "-" + t.slice(-4) : t; };
+const ficha = nro => `afiliados.html#/afiliado/${encodeURIComponent(nro)}`;
+const hhmm = d => d.toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit", hour12: false});
+const diaClave = d => d.toLocaleDateString("es-AR");
+function hace(iso){
+  if (!iso) return "";
+  const d = new Date(iso), s = (Date.now() - d) / 1000;
+  if (s < 50) return "recién";
+  if (s < 3600) return Math.max(1, Math.round(s / 60)) + " min";
+  if (diaClave(d) === diaClave(new Date())) return hhmm(d);
+  if (diaClave(d) === diaClave(new Date(Date.now() - 864e5))) return "ayer";
+  return d.toLocaleDateString("es-AR", {day: "2-digit", month: "2-digit"});
+}
+function nombreDia(iso){
+  const d = new Date(iso);
+  if (diaClave(d) === diaClave(new Date())) return "Hoy";
+  if (diaClave(d) === diaClave(new Date(Date.now() - 864e5))) return "Ayer";
+  return d.toLocaleDateString("es-AR", {weekday: "long", day: "numeric", month: "long"});
+}
+const nombreDe = c => {
+  const af = (c.afiliados || []).filter(a => a.nombre);
+  return af.length ? af.map(a => a.nombre).join(" · ") : (c.perfil || telefono(c.telefono));
+};
+const ventanaAbierta = c => c && c.ultimo_entrante && (Date.now() - new Date(c.ultimo_entrante)) < 24 * 3600e3;
+const MOTIVOS = {autorizacion_vencida: "autorización vencida", verificacion: "no se pudo verificar", pide_persona: "pidió una persona", reclamo: "reclamo"};
+
+/* ---------- arranque ---------- */
+(async () => {
+  try {
+    const s = await EYG.session();
+    if (!s) { location.replace("ingreso.html?volver=medy.html"); return; }
+    const p = await EYG.perfil();
+    if (!p || !p.activo || !ROLES_OK.includes(p.rol) || p.debe_cambiar_pwd) { location.replace("ingreso.html"); return; }
+    document.getElementById("mx-top").outerHTML = MEDYCIN.encabezado(p, "medy");
+    S.tel = decodeURIComponent((location.hash || "").replace(/^#/, "")) || null;
+    await cargar(true);
+    programar();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { cargar(); programar(); } });
+    window.addEventListener("hashchange", () => { const t = decodeURIComponent(location.hash.replace(/^#/, "")) || null; if (t !== S.tel) abrir(t, false); });
+  } catch (e) { app.innerHTML = `<div class="error">No se pudo cargar: ${esc(e.message)}</div>`; }
+})();
+
+function programar(){
+  clearInterval(S.timer);
+  S.timer = setInterval(() => { if (document.visibilityState === "visible") cargar(); }, CADA * 1000);
+}
+
+async function cargar(primera){
+  if (S.ocupado) return;
+  S.ocupado = true;
+  try {
+    S.d = await rpc("medicyn_medy_bandeja", {p_dias: 90});
+    if (S.tel) S.chat = await rpc("medicyn_medy_chat", {p_tel: S.tel}), S.chatDe = S.tel;
+    S.error = null;
+  } catch (e) { S.error = e.message; }
+  finally { S.ocupado = false; }
+  if (!S.d) { app.innerHTML = `<div class="error">No se pudo cargar la bandeja: ${esc(S.error)}</div>`; return; }
+  pintar(primera);
+}
+
+async function abrir(tel, conHash = true){
+  S.tel = tel; S.chat = null; S.chatDe = null;
+  if (conHash) history.replaceState(null, "", tel ? "#" + encodeURIComponent(tel) : location.pathname);
+  pintar(true);
+  if (!tel) return;
+  try { S.chat = await rpc("medicyn_medy_chat", {p_tel: tel}); S.chatDe = tel; }
+  catch (e) { toast(e.message, true); }
+  pintar(true);
+}
+
+/* ---------- dibujo ---------- */
+function pintar(alFondo){
+  const d = S.d, L = d.chats || [];
+  // Conservar lo que se está escribiendo y la posición de lectura.
+  const ta = document.getElementById("txt");
+  const borrador = ta ? ta.value : "";
+  const foco = ta && document.activeElement === ta;
+  const box = document.getElementById("msgs");
+  const estabaAbajo = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const scrollLista = (document.getElementById("items") || {}).scrollTop || 0;
+
+  const cuenta = {
+    todas: L.length,
+    esperan: L.filter(c => !c.interno && c.sin_responder > 0).length,
+    pedidos: L.filter(c => c.derivado_en).length,
+    pausa: L.filter(c => c.pausado).length,
+    equipo: L.filter(c => c.interno || c.prueba).length,
+  };
+  const q = S.q.trim().toLowerCase();
+  const vis = L.filter(c => {
+    if (S.filtro === "esperan" && !(!c.interno && c.sin_responder > 0)) return false;
+    if (S.filtro === "pedidos" && !c.derivado_en) return false;
+    if (S.filtro === "pausa" && !c.pausado) return false;
+    if (S.filtro === "equipo" && !(c.interno || c.prueba)) return false;
+    if (!q) return true;
+    return [nombreDe(c), c.perfil, c.telefono, ...(c.afiliados || []).map(a => a.nro)].join(" ").toLowerCase().includes(q.replace(/\s/g, "")) ||
+      [nombreDe(c), c.perfil].join(" ").toLowerCase().includes(q);
+  });
+
+  const fil = (k, t) => `<button type="button" class="${S.filtro === k ? "on" : ""}" onclick="filtrar('${k}')">${t}<span class="c">${cuenta[k]}</span></button>`;
+  const items = vis.map(c => {
+    const m = c.ultimo_msg || {};
+    const de = m.direccion === "saliente" ? (m.autor === "persona" ? "Vos: " : "Medy: ") : "";
+    const txt = m.texto || ({image: "📷 Foto", document: "📄 Archivo", audio: "🎤 Audio", video: "🎬 Video"}[m.tipo] || "");
+    const chips = [
+      c.interno ? '<span class="chip cgris">Equipo</span>' : "",
+      c.prueba && !c.interno ? '<span class="chip cgris">Prueba</span>' : "",
+      !c.interno && !(c.afiliados || []).length ? '<span class="chip cgris">Sin verificar</span>' : "",
+      c.derivado_en ? `<span class="chip cbad" title="${esc(c.derivado_motivo || "")}">Pedido pendiente</span>` : "",
+      c.pausado ? '<span class="chip cazul">Atiende una persona</span>' : "",
+      c.respondiendo ? '<span class="chip cok">Medy escribiendo…</span>' : "",
+    ].join("");
+    return `<div class="it ${c.telefono === S.tel ? "on" : ""}" onclick="abrir('${esc(c.telefono)}')">
+      <div class="av">${esc(iniciales(nombreDe(c)))}</div>
+      <div class="cu"><div class="t"><span class="n">${esc(nombreDe(c))}</span><span class="h">${esc(hace(c.ultimo))}</span></div>
+        <div class="t"><span class="m" style="flex:1">${esc(de + txt)}</span>${!c.interno && c.sin_responder > 0 ? `<span class="badge">${c.sin_responder}</span>` : ""}</div>
+        ${chips ? `<div class="chips">${chips}</div>` : ""}</div></div>`;
+  }).join("");
+
+  const est = d.activo
+    ? `<div class="estado on"><span class="punto"></span><div><b>Medy está respondiendo</b> a los afiliados</div>${d.staff ? `<button class="btn peligro" type="button" onclick="encender(false)">Apagar</button>` : ""}</div>`
+    : `<div class="estado off"><span class="punto"></span><div><b>Medy está apagado:</b> los afiliados no reciben respuesta automática${cuenta.esperan ? ` · <b>${cuenta.esperan}</b> esperan` : ""}</div>${d.staff ? `<button class="btn ok" type="button" onclick="encender(true)">Encender</button>` : ""}</div>`;
+
+  app.innerHTML = `
+    <div class="cab"><div><h1>Asistente Medy</h1><div class="sub">WhatsApp ${esc(telefono("5493415033943"))} · todas las charlas, se actualiza sola</div></div>
+      <span class="esp"></span>${est}</div>
+    ${S.error ? `<div class="error">No se pudo actualizar: ${esc(S.error)}</div>` : ""}
+    <div class="bandeja ${S.tel ? "abierta" : ""}">
+      <div class="lista">
+        <div class="filtros">${fil("todas", "Todas")}${fil("esperan", "Sin responder")}${fil("pedidos", "Con pedido")}${fil("pausa", "Atiende una persona")}${d.staff ? fil("equipo", "Equipo") : ""}</div>
+        <input class="buscar" id="buscar" type="search" placeholder="Buscar por nombre, teléfono o N° de afiliado" value="${esc(S.q)}" oninput="buscar(this.value)">
+        <div class="items" id="items">${items || '<div class="vacio">No hay charlas con ese filtro.</div>'}</div>
+      </div>
+      <div class="charla">${pintarCharla(L.find(c => c.telefono === S.tel))}</div>
+    </div>`;
+
+  const ta2 = document.getElementById("txt");
+  if (ta2) { ta2.value = borrador; if (foco) { ta2.focus(); ta2.setSelectionRange(borrador.length, borrador.length); } alto(ta2); }
+  const items2 = document.getElementById("items"); if (items2) items2.scrollTop = scrollLista;
+  const box2 = document.getElementById("msgs");
+  if (box2 && (alFondo || estabaAbajo)) box2.scrollTop = box2.scrollHeight;
+  else if (box2 && box) box2.scrollTop = box.scrollTop;
+  cargarFotos();
+}
+
+function pintarCharla(c){
+  if (!S.tel) return `<div class="sin">Elegí una charla de la lista para leerla y contestar.</div>`;
+  if (!c) return `<div class="sin">Esa charla no está en la lista (puede ser de hace más de 90 días).</div>`;
+  const af = (c.afiliados || []);
+  const sub = [telefono(c.telefono), c.perfil ? `en WhatsApp: ${esc(c.perfil)}` : ""].filter(Boolean).join(" · ");
+  const afs = af.length ? af.map(a => `<a href="${ficha(a.nro)}">N° ${esc(a.nro)}${a.nombre ? " · " + esc(a.nombre) : ""}</a>`).join(" · ") : (c.interno ? "Número del equipo" : "Todavía no verificó con su número de afiliado");
+  const acciones = c.pausado
+    ? `<button class="btn" type="button" onclick="pausar(false)" title="Medy vuelve a contestar en esta charla">Devolver a Medy</button>`
+    : `<button class="btn" type="button" onclick="pausar(true)" title="Medy deja de contestar en esta charla">Pausar a Medy acá</button>`;
+
+  let msgs = "";
+  if (S.chatDe !== S.tel || !S.chat) msgs = `<div class="sin">Cargando la charla…</div>`;
+  else {
+    let dia = null;
+    msgs = S.chat.map(m => {
+      let sep = "";
+      const k = diaClave(new Date(m.en));
+      if (k !== dia) { dia = k; sep = `<div class="dia">${esc(nombreDia(m.en))}</div>`; }
+      const sal = m.direccion === "saliente";
+      const de = sal ? (m.autor === "persona" ? (m.por ? esc(m.por.split("@")[0]) : "Persona") : "Medy") : "";
+      let cuerpo = "";
+      if (m.adjunto && m.adjunto.id) {
+        if (m.tipo === "image" || m.tipo === "sticker") {
+          cuerpo = `<div class="adj"><div class="ph" data-foto="${esc(m.adjunto.id)}">Cargando la foto…</div></div>` + (m.adjunto.texto ? esc(m.adjunto.texto) : "");
+        } else {
+          const n = m.adjunto.nombre || ({document: "Archivo", audio: "Nota de voz", video: "Video"}[m.tipo] || "Archivo");
+          cuerpo = `<div class="adj">${m.tipo === "audio" ? "🎤" : m.tipo === "video" ? "🎬" : "📄"} <a href="#" onclick="bajar(event,'${esc(m.adjunto.id)}','${esc(n)}')">${esc(n)}</a></div>` + (m.adjunto.texto ? esc(m.adjunto.texto) : "");
+        }
+      } else if (m.tipo === "unsupported") {
+        cuerpo = `<span class="aviso">⚠️ WhatsApp no pudo mostrar este mensaje${m.aviso ? ` (${esc(m.aviso)})` : ""}. Suele ser una foto o video "de ver una vez", una encuesta o un formato que WhatsApp Business no recibe: hay que pedirle que lo mande de nuevo como foto común.</span>`;
+      } else cuerpo = esc(m.texto || "");
+      const tilde = sal ? ({read: " ✓✓", delivered: " ✓✓", sent: " ✓", failed: " ⚠️ no se entregó"}[m.estado] || "") : "";
+      return `${sep}<div class="b ${sal ? "sal" : "ent"} ${m.autor === "persona" ? "per" : ""}">${de ? `<div class="de">${de}</div>` : ""}${cuerpo}<div class="pie">${esc(hhmm(new Date(m.en)))}${tilde}</div></div>`;
+    }).join("") || `<div class="sin">Sin mensajes.</div>`;
+  }
+
+  const abierta = ventanaAbierta(c);
+  const notas = [];
+  if (c.derivado_en) notas.push(`📌 Medy registró un pedido ${esc(hace(c.derivado_en))}: ${esc((c.derivado_motivo || "").replace(/^soporte · /, "").replace(/^(\w+):/, (x, k) => (MOTIVOS[k] || k) + ":"))}`);
+  if (!abierta) notas.push(`Pasaron más de 24 horas desde su último mensaje: WhatsApp no deja escribirle hasta que vuelva a escribir.`);
+  else if (!c.pausado && S.d.activo) notas.push(`Si le contestás vos, Medy queda en pausa en esta charla hasta que toques "Devolver a Medy".`);
+
+  return `<div class="ch-cab"><button class="btn volver" type="button" onclick="abrir(null)">← Charlas</button>
+      <div class="av">${esc(iniciales(nombreDe(c)))}</div>
+      <div class="q"><div class="n">${esc(nombreDe(c))}</div><div class="s">${sub}</div><div class="s">${afs}</div></div>
+      ${acciones}</div>
+    <div class="msgs" id="msgs">${msgs}</div>
+    ${notas.map(n => `<div class="nota">${n}</div>`).join("")}
+    <div class="escribir">
+      <textarea id="txt" rows="1" placeholder="${abierta ? "Escribí la respuesta…" : "No se puede escribir: pasaron más de 24 h"}" ${abierta ? "" : "disabled"}
+        oninput="alto(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();enviar()}"></textarea>
+      <button class="btn prim" type="button" onclick="enviar()" ${abierta && !S.enviando ? "" : "disabled"}>${S.enviando ? "Enviando…" : "Enviar"}</button>
+    </div>`;
+}
+
+/* Confirmación dentro de la pantalla (un confirm() del navegador puede estar silenciado). */
+function preguntar(titulo, texto, si){
+  return new Promise(res => {
+    const d = document.createElement("div"); d.className = "modal";
+    d.innerHTML = `<div class="caja-m"><h3>${esc(titulo)}</h3><p>${esc(texto)}</p>
+      <div class="acc"><button class="btn" type="button" data-r="0">Cancelar</button><button class="btn prim" type="button" data-r="1">${esc(si)}</button></div></div>`;
+    d.onclick = e => { const r = e.target.getAttribute("data-r"); if (r !== null || e.target === d) { d.remove(); res(r === "1"); } };
+    document.body.appendChild(d);
+  });
+}
+function alto(t){ t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
+function filtrar(k){ S.filtro = k; pintar(); }
+let tBuscar = null;
+function buscar(v){ S.q = v; clearTimeout(tBuscar); tBuscar = setTimeout(() => { pintar(); const b = document.getElementById("buscar"); b.focus(); b.setSelectionRange(v.length, v.length); }, 200); }
+
+/* ---------- fotos y archivos ---------- */
+async function blobDe(id){
+  if (S.fotos[id]) return S.fotos[id];
+  const data = await fnMedy({accion: "media", tel: S.tel, id});
+  if (!(data instanceof Blob)) throw new Error("WhatsApp no devolvió el archivo");
+  return (S.fotos[id] = URL.createObjectURL(data));
+}
+function cargarFotos(){
+  document.querySelectorAll("[data-foto]").forEach(async el => {
+    const id = el.getAttribute("data-foto");
+    if (el.dataset.pidiendo) return;
+    el.dataset.pidiendo = "1";
+    try {
+      const u = await blobDe(id);
+      el.outerHTML = `<img src="${u}" alt="Foto que mandó" onclick="zoom('${u}')">`;
+    } catch (e) { el.textContent = "No se pudo traer la foto: " + e.message; }
+  });
+}
+async function bajar(ev, id, nombre){
+  ev.preventDefault();
+  try { const u = await blobDe(id); const a = document.createElement("a"); a.href = u; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); }
+  catch (e) { toast(e.message, true); }
+}
+function zoom(u){ const d = document.createElement("div"); d.className = "zoom"; d.innerHTML = `<img src="${u}" alt="">`; d.onclick = () => d.remove(); document.body.appendChild(d); }
+
+/* ---------- acciones ---------- */
+async function enviar(){
+  const ta = document.getElementById("txt");
+  const texto = (ta && ta.value || "").trim();
+  if (!texto || S.enviando || !S.tel) return;
+  S.enviando = true; pintar();
+  try {
+    await fnMedy({accion: "enviar", tel: S.tel, texto});
+    const t2 = document.getElementById("txt"); if (t2) t2.value = "";
+    toast("Enviado");
+  } catch (e) { toast(e.message, true); }
+  S.enviando = false;
+  await cargar(); pintar(true);
+}
+async function pausar(si){
+  try { await rpc("medicyn_medy_pausar", {p_tel: S.tel, p_pausado: si}); toast(si ? "Medy no va a contestar en esta charla" : "Medy vuelve a contestar en esta charla"); }
+  catch (e) { toast(e.message, true); }
+  cargar();
+}
+async function encender(si){
+  const esperan = (S.d.chats || []).filter(c => !c.interno && c.sin_responder > 0).length;
+  const msg = si
+    ? "Desde ahora Medy contesta solo a cada afiliado que escriba. No contesta los mensajes viejos." + (esperan ? ` Hay ${esperan} charla(s) sin responder: Medy les contesta recién cuando vuelvan a escribir, o contestales vos desde acá.` : "") + " En las charlas que atiende una persona, Medy sigue en pausa."
+    : "Los afiliados que escriban no van a recibir respuesta automática: hay que contestarles desde acá.";
+  if (!(await preguntar(si ? "Encender a Medy" : "Apagar a Medy", msg, si ? "Encender" : "Apagar"))) return;
+  try { await rpc("medicyn_medy_encender", {p_activo: si}); toast(si ? "Medy encendido" : "Medy apagado"); }
+  catch (e) { toast(e.message, true); }
+  cargar();
+}
+</script>
+</body>
+</html>
