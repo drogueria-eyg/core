@@ -81,6 +81,22 @@
   .adj img{display:block;max-width:280px;max-height:320px;border-radius:8px;margin:2px 0 4px;cursor:zoom-in;background:#f3f5f7}
   .adj .ph{width:220px;height:140px;border-radius:8px;background:#f3f5f7;display:flex;align-items:center;justify-content:center;color:var(--gris);font-size:12.5px;margin:2px 0 4px;text-align:center;padding:8px}
   .adj a{color:var(--ipam);font-weight:600}
+  .voz{display:flex;align-items:center;gap:9px;min-width:240px;max-width:320px;padding:3px 0}
+  .voz .play{width:36px;height:36px;border-radius:50%;border:0;background:var(--ipam);color:#fff;font-size:14px;cursor:pointer;flex:none;display:flex;align-items:center;justify-content:center;padding:0}
+  .voz .play:hover{background:var(--ipam-osc)}
+  .voz .play.esp{opacity:.6;cursor:progress}
+  .voz .pista{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0}
+  .voz .barra{height:6px;border-radius:3px;background:#cfd8e0;cursor:pointer;position:relative}
+  .voz .lleno{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:3px;background:var(--ipam)}
+  .voz .bola{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:var(--ipam);transform:translate(-50%,-50%);left:0}
+  .voz .dur{font-size:11.5px;color:var(--gris);font-variant-numeric:tabular-nums}
+  .voz .vel{border:0;background:#e6ecf1;color:var(--ipam-osc);border-radius:999px;font-size:11.5px;font-weight:700;padding:2px 7px;cursor:pointer;flex:none}
+  .voz .mic{font-size:20px;flex:none}
+  .tarj{display:flex;align-items:center;gap:10px;background:rgba(0,0,0,.04);border-radius:9px;padding:8px 10px;min-width:220px;max-width:320px;margin:2px 0 4px}
+  .tarj .ic{font-size:24px;flex:none}
+  .tarj .nm{flex:1;min-width:0;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tarj .ac{display:flex;gap:8px;font-size:12.5px}
+  .zoom video{max-width:94vw;max-height:94vh;border-radius:8px;background:#000}
   .nota{background:var(--ambf);color:var(--amb);font-size:12.5px;padding:7px 14px;border-top:1px solid #efd3a3}
   .escribir{background:#fff;border-top:1px solid var(--linea);padding:10px 12px;display:flex;gap:8px;align-items:flex-end}
   .escribir textarea{flex:1;border:1px solid var(--linea);border-radius:10px;padding:8px 10px;font-size:13.5px;resize:none;min-height:40px;max-height:160px}
@@ -118,7 +134,7 @@ const ROLES_OK = ["admin", "direccion", "medycin"];
 const CADA = 10;   // segundos entre actualizaciones
 const esc = EYG.esc;
 const app = document.getElementById("app");
-const S = {d: null, tel: null, chat: null, chatDe: null, filtro: "todas", q: "", ocupado: false, enviando: false, error: null, fotos: {}, timer: null};
+const S = {d: null, tel: null, chat: null, chatDe: null, filtro: "todas", q: "", ocupado: false, enviando: false, error: null, fotos: {}, mimes: {}, durs: {}, vel: 1, timer: null};
 
 const sb = () => EYG.supa();
 const limpiarError = m => String(m || "").replace(/^.*?ERROR:\s*/, "").replace(/\s*\(SQLSTATE.*$/, "");
@@ -200,6 +216,7 @@ async function cargar(primera){
 }
 
 async function abrir(tel, conHash = true){
+  if (tel !== S.tel) { AUD.pause(); audId = null; }
   S.tel = tel; S.chat = null; S.chatDe = null;
   if (conHash) history.replaceState(null, "", tel ? "#" + encodeURIComponent(tel) : location.pathname);
   pintar(true);
@@ -282,6 +299,7 @@ function pintar(alFondo){
   if (box2 && (alFondo || estabaAbajo)) box2.scrollTop = box2.scrollHeight;
   else if (box2 && box) box2.scrollTop = box.scrollTop;
   cargarFotos();
+  pintarVoz();
 }
 
 function pintarCharla(c){
@@ -306,11 +324,25 @@ function pintarCharla(c){
       const de = sal ? (m.autor === "persona" ? (m.por ? esc(m.por.split("@")[0]) : "Persona") : "Medy") : "";
       let cuerpo = "";
       if (m.adjunto && m.adjunto.id) {
+        const id = esc(m.adjunto.id);
+        if (m.adjunto.mime) S.mimes[m.adjunto.id] = m.adjunto.mime;
+        const pie = m.adjunto.texto ? esc(m.adjunto.texto) : "";
         if (m.tipo === "image" || m.tipo === "sticker") {
-          cuerpo = `<div class="adj"><div class="ph" data-foto="${esc(m.adjunto.id)}">Cargando la foto…</div></div>` + (m.adjunto.texto ? esc(m.adjunto.texto) : "");
+          cuerpo = (S.fotos[m.adjunto.id]
+            ? `<div class="adj"><img src="${S.fotos[m.adjunto.id]}" alt="Foto que mandó" onclick="zoom('${S.fotos[m.adjunto.id]}')"></div>`
+            : `<div class="adj"><div class="ph" data-foto="${id}">Cargando la foto…</div></div>`) + pie;
+        } else if (m.tipo === "audio") {
+          cuerpo = `<div class="voz" data-aud="${id}"><button class="play" type="button" onclick="tocar('${id}')" title="Escuchar">▶</button>
+            <div class="pista"><div class="barra" onclick="saltar(event,'${id}')"><div class="lleno"></div><div class="bola"></div></div>
+            <span class="dur">${esc(S.durs[m.adjunto.id] ? reloj(S.durs[m.adjunto.id]) : "Nota de voz")}</span></div>
+            <button class="vel" type="button" onclick="velocidad()" title="Velocidad">${S.vel}×</button><span class="mic">🎤</span></div>` + pie;
+        } else if (m.tipo === "video") {
+          cuerpo = `<div class="tarj"><span class="ic">🎬</span><span class="nm">Video</span>
+            <span class="ac"><a href="#" onclick="verVideo(event,'${id}')">Ver</a><a href="#" onclick="bajar(event,'${id}','video.mp4')">Descargar</a></span></div>` + pie;
         } else {
-          const n = m.adjunto.nombre || ({document: "Archivo", audio: "Nota de voz", video: "Video"}[m.tipo] || "Archivo");
-          cuerpo = `<div class="adj">${m.tipo === "audio" ? "🎤" : m.tipo === "video" ? "🎬" : "📄"} <a href="#" onclick="bajar(event,'${esc(m.adjunto.id)}','${esc(n)}')">${esc(n)}</a></div>` + (m.adjunto.texto ? esc(m.adjunto.texto) : "");
+          const n = m.adjunto.nombre || "Archivo";
+          cuerpo = `<div class="tarj"><span class="ic">📄</span><span class="nm" title="${esc(n)}">${esc(n)}</span>
+            <span class="ac"><a href="#" onclick="abrirDoc(event,'${id}')">Abrir</a><a href="#" onclick="bajar(event,'${id}','${esc(n)}')">Descargar</a></span></div>` + pie;
         }
       } else if (m.tipo === "unsupported") {
         cuerpo = `<span class="aviso">⚠️ WhatsApp no pudo mostrar este mensaje${m.aviso ? ` (${esc(m.aviso)})` : ""}. Suele ser una foto o video "de ver una vez", una encuesta o un formato que WhatsApp Business no recibe: hay que pedirle que lo mande de nuevo como foto común.</span>`;
@@ -358,8 +390,73 @@ function buscar(v){ S.q = v; clearTimeout(tBuscar); tBuscar = setTimeout(() => {
 async function blobDe(id){
   if (S.fotos[id]) return S.fotos[id];
   const data = await fnMedy({accion: "media", tel: S.tel, id});
-  if (!(data instanceof Blob)) throw new Error("WhatsApp no devolvió el archivo");
-  return (S.fotos[id] = URL.createObjectURL(data));
+  if (!(data instanceof Blob) || !data.size) throw new Error("WhatsApp no devolvió el archivo");
+  // Llega como binario genérico: se le pone el tipo real (foto, audio, PDF) para que el navegador lo muestre.
+  const tipo = String(S.mimes[id] || "").split(";")[0].trim() || data.type;
+  return (S.fotos[id] = URL.createObjectURL(new Blob([data], {type: tipo})));
+}
+
+/* Notas de voz: un solo reproductor para toda la pantalla, así sigue sonando
+   aunque la charla se redibuje cada 10 segundos. */
+const AUD = new Audio();
+let audId = null, audCargando = null;
+const reloj = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+async function tocar(id){
+  if (audId === id && AUD.src) { AUD.paused ? AUD.play() : AUD.pause(); return; }
+  AUD.pause(); audId = id; audCargando = id; pintarVoz();
+  try {
+    AUD.src = await blobDe(id);
+    AUD.playbackRate = S.vel;
+    audCargando = null;
+    await AUD.play();
+  } catch (e) { audCargando = null; audId = null; pintarVoz(); toast("No se pudo reproducir: " + e.message, true); }
+}
+function saltar(ev, id){
+  if (audId !== id || !isFinite(AUD.duration)) { tocar(id); return; }
+  const r = ev.currentTarget.getBoundingClientRect();
+  AUD.currentTime = Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 1) * AUD.duration;
+}
+function velocidad(){
+  S.vel = S.vel === 1 ? 1.5 : S.vel === 1.5 ? 2 : 1;
+  AUD.playbackRate = S.vel;
+  document.querySelectorAll(".voz .vel").forEach(b => b.textContent = S.vel + "×");
+}
+function pintarVoz(){
+  document.querySelectorAll("[data-aud]").forEach(el => {
+    const id = el.getAttribute("data-aud"), activo = id === audId;
+    const dur = activo && isFinite(AUD.duration) ? AUD.duration : S.durs[id];
+    const t = activo ? AUD.currentTime : 0;
+    const p = dur ? Math.min(t / dur, 1) * 100 : 0;
+    const b = el.querySelector(".play");
+    b.textContent = activo && audCargando === id ? "…" : activo && !AUD.paused ? "❚❚" : "▶";
+    b.classList.toggle("esp", activo && audCargando === id);
+    el.querySelector(".lleno").style.width = p + "%";
+    el.querySelector(".bola").style.left = p + "%";
+    el.querySelector(".dur").textContent = dur ? (activo && t > 0 ? reloj(t) : reloj(dur)) : (activo && t > 0 ? reloj(t) : "Nota de voz");
+  });
+}
+["timeupdate", "play", "pause", "loadedmetadata", "durationchange"].forEach(ev => AUD.addEventListener(ev, () => {
+  if (audId && isFinite(AUD.duration)) S.durs[audId] = AUD.duration;
+  pintarVoz();
+}));
+AUD.addEventListener("ended", () => { AUD.currentTime = 0; pintarVoz(); });
+
+async function verVideo(ev, id){
+  ev.preventDefault();
+  try {
+    const u = await blobDe(id);
+    AUD.pause();
+    const d = document.createElement("div"); d.className = "zoom";
+    d.innerHTML = `<video src="${u}" controls autoplay playsinline></video>`;
+    d.onclick = e => { if (e.target === d) d.remove(); };
+    document.body.appendChild(d);
+  } catch (e) { toast(e.message, true); }
+}
+async function abrirDoc(ev, id){
+  ev.preventDefault();
+  const w = window.open("", "_blank");   // se abre ya, con el clic: si no, el navegador lo bloquea
+  try { const u = await blobDe(id); if (w) w.location.href = u; else location.href = u; }
+  catch (e) { if (w) w.close(); toast(e.message, true); }
 }
 function cargarFotos(){
   document.querySelectorAll("[data-foto]").forEach(async el => {
