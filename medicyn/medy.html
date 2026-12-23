@@ -396,6 +396,7 @@ function pintarCharla(c){
           cuerpo = (S.fotos[m.adjunto.id]
             ? `<div class="adj"><img src="${S.fotos[m.adjunto.id]}" alt="Foto que mandó" onclick="zoom('${S.fotos[m.adjunto.id]}')"></div>`
             : `<div class="adj"><div class="ph" data-foto="${id}">Cargando la foto…</div></div>`) + pie;
+          if (!sal && S.d.staff && m.tipo === "image") cuerpo += `<div class="cotiz"><a href="#" onclick="cotizarReceta(event,'${id}')">🧾 Cotizar esta receta</a></div>`;
         } else if (m.tipo === "audio") {
           cuerpo = `<div class="voz" data-aud="${id}"><button class="play" type="button" onclick="tocar('${id}')" title="Escuchar">▶</button>
             <div class="pista"><div class="barra" onclick="saltar(event,'${id}')"><div class="lleno"></div><div class="bola"></div></div>
@@ -408,6 +409,7 @@ function pintarCharla(c){
           const n = m.adjunto.nombre || "Archivo";
           cuerpo = `<div class="tarj"><span class="ic">📄</span><span class="nm" title="${esc(n)}">${esc(n)}</span>
             <span class="ac"><a href="#" onclick="abrirDoc(event,'${id}')">Abrir</a><a href="#" onclick="bajar(event,'${id}','${esc(n)}')">Descargar</a></span></div>` + pie;
+          if (!sal && S.d.staff && /pdf|image/.test(m.adjunto.mime || "")) cuerpo += `<div class="cotiz"><a href="#" onclick="cotizarReceta(event,'${id}')">🧾 Cotizar esta receta</a></div>`;
         }
       } else if (m.tipo === "unsupported") {
         cuerpo = `<span class="aviso">⚠️ WhatsApp no pudo mostrar este mensaje${m.aviso ? ` (${esc(m.aviso)})` : ""}. Suele ser una foto o video "de ver una vez", una encuesta o un formato que WhatsApp Business no recibe: hay que pedirle que lo mande de nuevo como foto común.</span>`;
@@ -574,8 +576,8 @@ async function leerPedido(){
   if (!COT.texto.trim()) { toast("Pegá lo que pidió el afiliado", true); return; }
   COT.leyendo = true; pintarCot();
   try {
-    let p;
-    try { p = await fnMedy({accion: "cotizar_leer", tel: COT.tel, texto: COT.texto}); COT.sinIA = false; }
+    let p = COT.recetaP || null; COT.recetaP = null;
+    if (!p) try { p = await fnMedy({accion: "cotizar_leer", tel: COT.tel, texto: COT.texto}); COT.sinIA = false; }
     catch (e) {
       // Sin la IA (p. ej. sin crédito en Anthropic): se lee renglón por renglón con reglas simples.
       p = {items: leerSinIA(COT.texto)}; COT.sinIA = true;
@@ -584,10 +586,10 @@ async function leerPedido(){
     }
     if (p.paciente) COT.paciente = p.paciente;
     const r = await rpc("medicyn_cot_buscar", {p_items: p.items || []});
-    COT.items = (r || []).map(it => {
-      const sel = (it.candidatos || [])[0] || null;
-      return {linea: it.linea, por_dia: it.por_dia, cands: it.candidatos || [], alts: it.alternativas || [], sel,
-        cajas: cajasPara(sel, it.por_dia), pvp: sel ? Number(sel.pvp) : 0, costo: sel ? Number(sel.costo) : 0,
+    COT.items = (r || []).map((it, k) => {
+      const sel = (it.candidatos || [])[0] || null, env = (p.items || [])[k] && p.items[k].envases;
+      return {linea: it.linea, por_dia: it.por_dia, cands: it.candidatos || [], alts: it.alternativas || [], sel, envases: env || null,
+        cajas: env || cajasPara(sel, it.por_dia), pvp: sel ? Number(sel.pvp) : 0, costo: sel ? Number(sel.costo) : 0,
         desc: COT.desc, descManual: false, buscando: false, encontrados: null, quitado: false};
     });
     COT.msgEditado = false;
@@ -666,7 +668,7 @@ function aplicarCobertura(){
     const c = it.sel && cobDe(it.sel);
     if (!c) return;
     const u = Number(it.sel.unidades);
-    if (it.por_dia == null && Number(c.dosis) > 0 && u) it.cajas = Math.max(1, Math.ceil(Number(c.dosis) / u));
+    if (it.por_dia == null && !it.envases && Number(c.dosis) > 0 && u) it.cajas = Math.max(1, Math.ceil(Number(c.dosis) / u));
     if (c.vigente && !it.descManual && Number(c.cobertura) > 0) { it.desc = Number(c.cobertura); it.descCob = true; }
   });
 }
@@ -699,7 +701,52 @@ function barraAfiliado(){
   return `<div class="af sin"><div>👤 ¿De qué afiliado es el pedido? ${cands ? "Puede ser: " + cands : "No lo reconocí en el mensaje: pedile el n.º de afiliado."}</div>
     <div class="af-nro"><input id="af-nro" placeholder="N.º de afiliado" inputmode="numeric" onkeydown="if(event.key==='Enter')buscarAfiliado()"><button class="btn" type="button" onclick="buscarAfiliado()">Ver cobertura</button></div></div>`;
 }
+/* ---------- receta en foto o PDF ----------
+   El mismo lector de recetas de la ficha del afiliado (medicyn-wsp "leer_receta")
+   saca paciente, DNI, n.º de afiliado y los renglones recetados; con eso se cotiza
+   igual que un pedido escrito y se reconoce al afiliado. */
+function porDiaDe(t){
+  let s = String(t || "").toLowerCase().replace(/\b(un|uno|una)\b/g, "1").replace(/\bdos\b/g, "2").replace(/\btres\b/g, "3").replace(/\bcuatro\b/g, "4").replace(/\bdiari[oa]s?\b/g, "por dia");
+  let m = s.match(/(\d+(?:[.,]\d+)?)\s*(?:comp\w*|c[aá]ps\w*|tab\w*|unidad\w*|gragea\w*)?\s*(?:x|por|al|veces? al|cada)\s*d[ií]a/);
+  if (m) return Number(m[1].replace(",", "."));
+  m = s.match(/(?:cada|c\/)\s*(\d+)\s*(?:horas|hs|h)\b/);
+  if (m) return Math.round(24 / Number(m[1]));
+  return null;
+}
+async function cotizarReceta(ev, mid){
+  if (ev) ev.preventDefault();
+  const c = (S.d.chats || []).find(x => x.telefono === S.tel) || {};
+  Object.assign(COT, {abierto: true, tel: S.tel, texto: "", items: [], msgEditado: false, leyendo: true, sinIA: false,
+    paciente: ((c.perfil || "").split(" ")[0] || ""), perfil: c.perfil || "", afil: null, cob: null, candAf: [], dni: null});
+  pintarCot();
+  try {
+    const r = await fnMedy({accion: "leer_receta", tel: S.tel, id: mid});
+    const d = (r && r.datos) || {}, pa = d.paciente || {}, meds = d.medicamentos || [];
+    if (d.es_receta === false) throw new Error("No parece una receta" + ((d.dudas || [])[0] ? ": " + d.dudas[0] : ""));
+    const lineas = meds.map(x => [x.nombre_comercial || x.principio_activo, x.concentracion, x.presentacion, x.posologia,
+      x.cantidad_envases ? `(${x.cantidad_envases} env.)` : ""].filter(Boolean).join(" "));
+    COT.texto = [
+      "Receta (foto)" + (pa.cobertura ? " · " + pa.cobertura : ""),
+      "Paciente: " + (pa.apellido_nombres || "—") + (pa.nro_doc ? " · DNI " + pa.nro_doc : "") + (pa.nro_afiliado ? " · Afiliado " + pa.nro_afiliado : ""),
+      d.vigencia_hasta ? "Válida hasta " + fechaAR(d.vigencia_hasta) : (d.fecha_receta ? "Emitida " + fechaAR(d.fecha_receta) : ""),
+      "", ...lineas,
+      ...((d.dudas || []).length ? ["", "Dudas del lector: " + d.dudas.join(" · ")] : []),
+    ].join("\n");
+    const items = meds.map((x, k) => {
+      const u = String(x.presentacion || "").match(/x\s*(\d{1,3})/i);
+      return {linea: lineas[k], marca: x.nombre_comercial || "", droga: String(x.principio_activo || "").toLowerCase(), grafias: [],
+        concentracion: String(x.concentracion || "").replace(/\s+/g, "").replace(",", ".").toLowerCase(),
+        unidades: u ? Number(u[1]) : null, por_dia: porDiaDe(x.posologia),
+        envases: Number(String(x.cantidad_envases || "").replace(/\D/g, "")) || null};
+    });
+    if (!items.length) throw new Error("No encontré medicamentos en la receta");
+    COT.recetaP = {items}; COT.leyendo = false; pintarCot();
+    if (r.cache === false) toast("Receta leída");
+    await leerPedido();
+  } catch (e) { COT.leyendo = false; COT.recetaP = null; toast(e.message, true); pintarCot(); }
+}
 /* Lectura sin IA: un medicamento por renglón, con su concentración, "x60" y "2 x día". */
+
 function leerSinIA(texto){
   const items = [];
   for (const crudo of String(texto || "").split(/\n+/)) {
