@@ -59,6 +59,9 @@
   .modal{position:fixed;inset:0;background:rgba(10,20,30,.45);z-index:800;display:flex;align-items:center;justify-content:center;padding:18px}
   .caja-m{background:#fff;border-radius:14px;padding:18px 20px;max-width:460px;width:100%}
   .caja-m h3{margin:0 0 6px} .caja-m .acc{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+  tr.clic{cursor:pointer} tr.clic:hover td{background:#f3f8fb}
+  .caja-m.ancha{max-width:1000px;max-height:86vh;overflow:auto}
+  .caja-m.ancha table{font-size:12.5px} .caja-m.ancha tr.lejos td{opacity:.55}
 </style>
 <link rel="stylesheet" href="medycin.css?v=1">
 </head>
@@ -301,15 +304,17 @@ function calcular(){
 function pintar(){
   if (S.cargando && !S.hora) { app.innerHTML = `<div class="mx-cargando"><div class="mx-spin"></div>Leyendo los pedidos, el stock y lo pedido a proveedores en Odoo…</div>`; return; }
   const {pres, res} = calcular();
+  S.filas = [];
   const vig = pres.filter(P => P.faltaVig > 0), ven = pres.filter(P => P.faltaVen > 0);
   const tot = k => pres.reduce((a, P) => a + P[k], 0);
   const sinProd = pres.filter(P => !P.cands.length);
   const filaCompra = (P, k) => {
     const c = P.compra, n = P[k];
     const m = c && c.costo != null && c.p.pvp > 0 ? n * (c.p.pvp - c.costo) : null;
-    return `<tr><td><b>${esc(P.it.pres || P.it.clave)}</b> · autorizado x${esc(P.it.unidades || "?")}<small>autorizado como ${esc(P.it.producto)}</small></td>
+    S.filas.push({P, k});
+    return `<tr class="clic" onclick="verAlternativas(${S.filas.length - 1})" title="Ver todas las alternativas que se pueden pedir"><td><b>${esc(P.it.pres || P.it.clave)}</b> · autorizado x${esc(P.it.unidades || "?")}<small>autorizado como ${esc(P.it.producto)}</small></td>
       <td class="n"><b>${n}</b></td>
-      <td>${c ? `${esc(c.p.nombre)}${c.elegida ? ' <span class="chip cok">la que elegimos</span>' : ""}${otraCant(P.it, c.p) ? ` <span class="chip cwarn" title="Orden de IPAM: se entrega la cantidad por caja más cercana">x${c.p.unidades} en lugar de x${esc(P.it.unidades)}</span>` : ""}<small>${esc(c.p.lab || "")}${P.cands.length > 1 ? ` · ${P.cands.length} opciones (misma droga, concentración y forma)` : ""}</small>` : '<span class="chip cbad">No hay producto en el catálogo</span>'}</td>
+      <td>${c ? `${esc(c.p.nombre)}${c.elegida ? ' <span class="chip cok">la que elegimos</span>' : ""}${otraCant(P.it, c.p) ? ` <span class="chip cwarn" title="Orden de IPAM: se entrega la cantidad por caja más cercana">x${c.p.unidades} en lugar de x${esc(P.it.unidades)}</span>` : ""}<small>${esc(c.p.lab || "")}${P.cands.length > 1 ? ` · <a href="#" onclick="return false">ver las ${P.cands.length} opciones</a>` : ""}</small>` : '<span class="chip cbad">No hay producto en el catálogo</span>'}</td>
       <td>${c ? `<b>${esc(provCorto(c.pv))}</b><small>${c.ult ? `última compra ${pesos(c.ult.precio)} el ${fecha(c.ult.fecha)}` : c.d != null ? `${Math.round(c.d)}% s/PVP según ${esc(c.base)} (estimado: confirmar precio)` : c.base ? "trabaja el laboratorio, sin descuento medido: cotizar" : "sin historial: cotizar"}</small>` : ""}</td>
       <td class="n">${c && c.costo != null ? pesos(c.costo * n) : "—"}<small>${c && c.costo != null ? pesos(c.costo) + " c/u" + (c.real ? "" : " (estimado)") : ""}</small></td>
       <td class="n">${m == null ? "—" : `<b style="color:${m < 0 ? "var(--err)" : "var(--okc)"}">${pesos(m)}</b><small>${Math.round(m / (n * c.p.pvp) * 100)}% del PVP${m < 0 ? " · no da el margen" : ""}</small>`}</td>
@@ -412,7 +417,51 @@ async function elegirMarcas(){
     await cargar();
   } catch (e) { toast("No se pudo: " + e.message, true); }
 }
+/* Todas las alternativas para un renglón: cada producto de la presentación (misma droga, concentración y forma) ×
+   cada droguería, con las cajas que harían falta, stock, costo y margen estimados. Las que quedan fuera de la
+   cantidad por caja razonable (85%–150% de lo autorizado) se muestran atenuadas. Elegir una la deja como
+   NUESTRA MARCA de la presentación (lo que se compra, lo que ve el afiliado en el portal y lo que dice Medy). */
+function verAlternativas(i){
+  const {P, k} = S.filas[i] || {}; if (!P) return;
+  const it = (P.pend[0] || {}).it || P.it;
+  const pend = P.pend.filter(x => k === "faltaVen" ? !x.it.vigente : x.it.vigente);
+  const cajasPara = p => pend.length ? pend.reduce((a, x) => a + Math.max(1, Math.ceil(x.rem / (x.N ? (p.unidades || +x.it.unidades || x.N / (+x.it.cajas || 1)) : 1) - (x.N ? 0.15 : 0))), 0) : P[k];
+  const todos = S.prods.filter(p => p.pres === P.it.clave && (p.activo || p.anexo));
+  const filas = [];
+  todos.forEach(p => DROGUERIAS.forEach(dr => {
+    const e = esperado(p, dr.id), n = cajasPara(p), m = e.costo != null && p.pvp > 0 ? n * (p.pvp - e.costo) : null;
+    filas.push({p, dr, e, n, m, cerca: cercana(it, p), stock: S.stk[p.id] ? S.stk[p.id].disp : null});
+  }));
+  const actual = P.compra ? P.compra.p.id + "|" + P.compra.pv : "";
+  filas.sort((a, b) => (+b.cerca - +a.cerca) || ((b.m ?? -1e15) - (a.m ?? -1e15)) || (distancia(it, a.p) - distancia(it, b.p)));
+  const d = document.createElement("div"); d.className = "modal";
+  d.innerHTML = `<div class="caja-m ancha"><h3>${esc(P.it.pres || P.it.clave)}</h3>
+    <p style="margin:0 0 10px">Autorizado como ${esc(P.it.producto)}. Misma droga, concentración y forma en todas; cambia la marca o la cantidad por caja. Las cajas son las que harían falta para lo pendiente; costo y margen, estimados.</p>
+    <table><thead><tr><th>Producto</th><th class="n">x caja</th><th>Droguería</th><th class="n">Cajas</th><th class="n">Stock</th><th class="n">Costo</th><th class="n">Margen</th><th></th></tr></thead><tbody>
+    ${filas.map((f, j) => `<tr class="${f.cerca ? "" : "lejos"}"><td><b>${esc(f.p.nombre)}</b><small>${esc(f.p.lab || "")}${f.cerca ? "" : " · cantidad por caja lejos de lo autorizado"}${f.p.anexo ? " · figura en el Anexo" : ""}</small></td>
+      <td class="n">${esc(f.p.unidades || "?")}</td>
+      <td>${esc(f.dr.corto)}<small>${f.e.ult ? `última ${pesos(f.e.ult.precio)} el ${fecha(f.e.ult.fecha)}` : f.e.d != null ? `${Math.round(f.e.d)}% s/PVP (${esc(f.e.base)})` : f.e.base ? "trabaja el lab.: cotizar" : "sin historial: cotizar"}</small></td>
+      <td class="n"><b>${f.n}</b></td>
+      <td class="n">${f.stock == null ? "—" : f.stock}</td>
+      <td class="n">${f.e.costo != null ? pesos(f.e.costo * f.n) : "—"}<small>${f.e.costo != null ? pesos(f.e.costo) + " c/u" : ""}</small></td>
+      <td class="n">${f.m == null ? "—" : `<b style="color:${f.m < 0 ? "var(--err)" : "var(--okc)"}">${pesos(f.m)}</b>`}</td>
+      <td>${f.p.id + "|" + f.dr.id === actual ? '<span class="chip cok">la de ahora</span>' : `<button class="btn" type="button" data-j="${j}">Elegir</button>`}</td></tr>`).join("")}
+    </tbody></table>
+    <div class="acc"><button class="btn" type="button" data-cerrar="1">Cerrar</button></div></div>`;
+  d.onclick = async e => {
+    if (e.target === d || e.target.getAttribute("data-cerrar")) { d.remove(); return; }
+    const j = e.target.getAttribute("data-j"); if (j === null) return;
+    const f = filas[+j];
+    if (!(await preguntar("Elegir esta alternativa", `${f.p.nombre} por ${f.dr.corto} queda como nuestra marca para ${P.it.pres || P.it.clave}: es lo que se compra, lo que el afiliado ve en el portal y lo que le dice Medy.`, "Elegir"))) return;
+    try {
+      await rpc("medicyn_ofrecer_lote", {p: [{clave: P.it.clave, texto: P.it.pres || P.it.clave, catalogo_id: f.p.id, proveedor_id: f.dr.id, proveedor: f.dr.nombre, nota: "Elegida a mano en Compras"}], p_pisar: true});
+      d.remove(); toast("Listo: " + f.p.nombre + " por " + f.dr.corto + "."); await cargar();
+    } catch (err) { toast("No se pudo: " + err.message, true); }
+  };
+  document.body.appendChild(d);
+}
 async function copiar(prov){
+
   const {pres} = calcular();
   const l = pres.filter(P => P.faltaVig > 0 && P.compra && provCorto(P.compra.pv) === prov);
   const t = `Pedido a ${prov}:\n` + l.map(P => `• ${P.compra.p.nombre}${P.compra.p.codigo ? " (" + P.compra.p.codigo + ")" : ""} — ${cajasTxt(P.faltaVig)}`).join("\n");
