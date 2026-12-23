@@ -112,6 +112,12 @@
   /* cotizador */
   .cot{position:fixed;inset:0;background:rgba(10,20,30,.45);z-index:500;display:flex;align-items:flex-start;justify-content:center;padding:18px;overflow:auto}
   .cot-caja{background:#fff;border-radius:14px;width:min(1240px,100%);box-shadow:0 10px 40px rgba(0,0,0,.25);display:flex;flex-direction:column}
+  .pc h4{margin:16px 0 6px}
+  .pc-ped{border:1px solid var(--linea);border-radius:10px;padding:10px 12px;margin:8px 0}
+  .pc-ped.listo{border-color:#2e9e5b;background:#f3fbf6}
+  .pc-cab{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .pc-ped ul{margin:6px 0;padding-left:18px}
+
   .cot-cab{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--linea)}
   .cot-cab h3{margin:0;font-size:17px;color:var(--ipam-osc);flex:1}
   .cot-cuerpo{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
@@ -346,7 +352,7 @@ function pintar(alFondo){
 
   app.innerHTML = `
     <div class="cab"><div><h1>Asistente Medy</h1><div class="sub">WhatsApp ${esc(telefono("5493415033943"))} · todas las charlas, se actualiza sola</div></div>
-      <span class="esp"></span>${est}</div>
+      <span class="esp"></span>${d.staff ? `<button class="btn" type="button" onclick="paraComprar()" title="Pedidos guardados: lista de compra conjunta y pedidos completos para avisar">🛒 Para comprar</button>` : ""}${est}</div>
     ${S.error ? `<div class="error">No se pudo actualizar: ${esc(S.error)}</div>` : ""}
     <div class="bandeja ${S.tel ? "abierta" : ""}">
       <div class="lista">
@@ -778,6 +784,9 @@ function leerSinIA(texto){
     if (m) { por_dia = Number(m[1].replace(",", ".")); l = l.replace(m[0], " "); }
     m = l.match(/(?:cada|c\/)\s*(\d+)\s*(?:horas|hs|h)\b\.?/i);
     if (m) { por_dia = Math.round(24 / Number(m[1])); l = l.replace(m[0], " "); }
+    let envases = null;
+    m = l.match(/\b(\d{1,2})\s*(?:envases?|cajas?|cajitas?|blisters?|frascos?)\b/i);
+    if (m) { envases = Number(m[1]); l = l.replace(m[0], " "); }
     m = l.match(/\bx\s*(\d{1,3})\b/i);
     if (m) { unidades = Number(m[1]); l = l.replace(m[0], " "); }
     m = l.match(/(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+(?:[.,]\d+)?)?)\s*(mg|mcg|µg|g|ml|ui)\b/i);
@@ -786,7 +795,7 @@ function leerSinIA(texto){
     const marca = l.replace(/\b(comprimidos?|comp|caps?|c[aá]psulas?|tabletas?|grageas?|sobres?|unidades?)\b\.?/gi, " ")
       .replace(/[()\-–—,;:]+/g, " ").replace(/\s+/g, " ").trim();
     if (!marca) continue;
-    items.push({linea: crudo.trim(), marca, droga: "", grafias: [], concentracion: conc, unidades, por_dia});
+    items.push({linea: crudo.trim(), marca, droga: "", grafias: [], concentracion: conc, unidades, por_dia, envases});
   }
   return items;
 }
@@ -809,23 +818,30 @@ function dispF(f){
   return COT.stkFuente ? Number(f.stock) || 0 : null;   // null = todavía cargando
 }
 function compF(f){ const s = f && f.tmpl != null ? COT.stk[f.tmpl] : null; return s ? s.comp : 0; }
+/* Stock disponible en Odoo por plantilla: físico menos lo vendido que falta entregar. */
+async function stockOdoo(tmpls){
+  const out = {};
+  if (!tmpls.length) return out;
+  const prods = await EYG.rpc("product.product", "search_read", [[["product_tmpl_id", "in", tmpls]]], {fields: ["product_tmpl_id", "qty_available"]});
+  const corte = new Date(Date.now() - DIAS_COMPROMISO * 864e5).toISOString().slice(0, 10);
+  const g = await EYG.rpc("sale.order.line", "read_group",
+    [[["product_id.product_tmpl_id", "in", tmpls], ["order_id.state", "=", "sale"], ["order_id.delivery_status", "in", ["pending", "partial"]], ["order_id.date_order", ">=", corte]],
+     ["product_uom_qty:sum", "qty_delivered:sum"], ["product_id"]], {lazy: false});
+  if (!Array.isArray(prods)) throw new Error("sin respuesta de Odoo");
+  const tDe = {};
+  tmpls.forEach(t => { out[t] = {fis: 0, comp: 0, disp: 0}; });
+  for (const p of prods) { const t = p.product_tmpl_id[0]; tDe[p.id] = t; if (out[t]) out[t].fis += Number(p.qty_available) || 0; }
+  for (const r of (Array.isArray(g) ? g : [])) { const t = r.product_id && tDe[r.product_id[0]]; const c = (r.product_uom_qty || 0) - (r.qty_delivered || 0); if (t && c > 0) out[t].comp += c; }
+  tmpls.forEach(t => { const s = out[t]; s.disp = Math.round((s.fis - s.comp) * 100) / 100; });
+  return out;
+}
 async function cargarStock(){
   const tm = new Set();
   COT.items.forEach(it => [...it.cands, ...it.alts, ...(it.encontrados || [])].forEach(f => { if (f.tmpl != null && !(f.tmpl in COT.stk)) tm.add(Number(f.tmpl)); }));
   const nuevos = [...tm];
   if (nuevos.length) {
     try {
-      const prods = await EYG.rpc("product.product", "search_read", [[["product_tmpl_id", "in", nuevos]]], {fields: ["product_tmpl_id", "qty_available"]});
-      const corte = new Date(Date.now() - DIAS_COMPROMISO * 864e5).toISOString().slice(0, 10);
-      const g = await EYG.rpc("sale.order.line", "read_group",
-        [[["product_id.product_tmpl_id", "in", nuevos], ["order_id.state", "=", "sale"], ["order_id.delivery_status", "in", ["pending", "partial"]], ["order_id.date_order", ">=", corte]],
-         ["product_uom_qty:sum", "qty_delivered:sum"], ["product_id"]], {lazy: false});
-      if (!Array.isArray(prods)) throw new Error("sin respuesta de Odoo");
-      const tDe = {};
-      nuevos.forEach(t => { COT.stk[t] = {fis: 0, comp: 0, disp: 0}; });
-      for (const p of prods) { const t = p.product_tmpl_id[0]; tDe[p.id] = t; if (COT.stk[t]) COT.stk[t].fis += Number(p.qty_available) || 0; }
-      for (const r of (Array.isArray(g) ? g : [])) { const t = r.product_id && tDe[r.product_id[0]]; const c = (r.product_uom_qty || 0) - (r.qty_delivered || 0); if (t && c > 0) COT.stk[t].comp += c; }
-      nuevos.forEach(t => { const s = COT.stk[t]; s.disp = Math.round((s.fis - s.comp) * 100) / 100; });
+      Object.assign(COT.stk, await stockOdoo(nuevos));
       if (COT.stkFuente !== "catalogo") COT.stkFuente = "vivo";
       COT.stkHora = new Date();
     } catch (e) {
@@ -952,8 +968,126 @@ function resumenStock(){
   return `<div class="res-stk ${lista.length ? "hayfalta" : "todo"}">
     <div class="res-num"><span class="st ok">✅ ${c.ok} en stock</span>${c.parcial ? `<span class="st med">⚠️ ${c.parcial} alcanza${c.parcial == 1 ? "" : "n"} a medias</span>` : ""}${c.sin + c.nocat ? `<span class="st no">❌ ${c.sin + c.nocat} para conseguir</span>` : ""}</div>
     ${lista.length ? `<div class="res-lista"><b>Para conseguir:</b><ul>${lista.map(x => `<li>${esc(x.txt)}${x.cajas ? ` — <b>${x.cajas} ${x.cajas == 1 ? "caja" : "cajas"}</b>` : ""} <small>${esc(x.nota)}</small>${x.alt ? ` <span class="alt">· o en stock: <a href="#" onclick="event.preventDefault();elegirId(${x.i},${x.alt.id})">${esc(nombreCorto(x.alt))}</a></span>` : ""}</li>`).join("")}</ul>
-      <div class="res-acc"><button class="btn" type="button" onclick="copiarConseguir()">Copiar lista</button>${lista.some(x => x.alt) ? `<button class="btn" type="button" onclick="usarAltStock()">🔄 Cambiar a las alternativas en stock (${lista.filter(x => x.alt).length})</button>` : ""}</div></div>` : `<div class="res-lista"><b>Tenemos todo en stock.</b></div>`}
+      <div class="res-acc"><button class="btn prim" type="button" onclick="guardarPedido()" title="Queda en «Para comprar»: se junta con lo que falta de los otros pedidos y avisa cuando está todo">📌 Guardar pedido</button><button class="btn" type="button" onclick="copiarConseguir()">Copiar lista</button>${lista.some(x => x.alt) ? `<button class="btn" type="button" onclick="usarAltStock()">🔄 Cambiar a las alternativas en stock (${lista.filter(x => x.alt).length})</button>` : ""}</div></div>` : `<div class="res-lista"><b>Tenemos todo en stock.</b> <button class="btn prim" type="button" onclick="guardarPedido()">📌 Guardar pedido</button></div>`}
     <div class="res-fuente">${fuente}</div></div>`;
+}
+/* ---------- pedidos guardados · «Para comprar» ----------
+   Regla (Diego, 23/12/26): si falta stock, variante exacta (misma droga, dosis
+   y forma) si hay; si no, lo que falta de todos los pedidos va a UNA lista de
+   compra; al afiliado se le avisa recién cuando su pedido está completo. */
+const ficha1 = f => ({id: f.id, tmpl: f.tmpl, nombre: nombreCorto(f), conc: f.conc || "", unidades: Number(f.unidades) || null});
+async function guardarPedido(){
+  const vivos = COT.items.filter(it => !it.quitado);
+  if (!vivos.length) { toast("No hay renglones para guardar", true); return; }
+  const items = vivos.map(it => it.sel ? Object.assign(ficha1(it.sel), {linea: it.linea, cajas: Number(it.cajas) || 1,
+      // variantes exactas: misma dosis y misma cantidad por caja (o la que dé lo mismo en el mes)
+      alts: [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && f.tmpl != null && mismaDosis(it, f) && noSobra(it, f)).slice(0, 8)
+        .map(f => Object.assign(ficha1(f), {cajas: cajasPara(f, it.por_dia) || Number(it.cajas) || 1}))})
+    : {linea: it.linea, nombre: null, cajas: Number(it.cajas) || 1, alts: []});
+  try {
+    await rpc("medicyn_cot_pedido_guardar", {p_tel: COT.tel || "", p_nro: COT.afil ? COT.afil.nro : "", p_afiliado: COT.afil ? COT.afil.nombre : (COT.paciente || ""),
+      p_contacto: COT.perfil || "", p_items: items});
+    toast("Pedido guardado: lo ves en «🛒 Para comprar»");
+  } catch (e) { toast(e.message, true); }
+}
+const PC = {abierto: false, pedidos: [], stk: {}, cargando: false, error: ""};
+async function paraComprar(){
+  PC.abierto = true; PC.cargando = true; PC.error = ""; pintarPC();
+  try {
+    PC.pedidos = await rpc("medicyn_cot_pedidos", {}) || [];
+    const tm = new Set();
+    PC.pedidos.forEach(p => (p.items || []).forEach(it => [it, ...(it.alts || [])].forEach(f => { if (f.tmpl != null) tm.add(Number(f.tmpl)); })));
+    PC.stk = await stockOdoo([...tm]);
+  } catch (e) { PC.error = e.message; }
+  PC.cargando = false; pintarPC();
+}
+/* Reparte el stock entre los pedidos, del más viejo al más nuevo: primero lo que
+   pidió, si no alcanza una variante exacta; lo que no se cubre va a la compra. */
+function repartirPC(){
+  const libre = {}; Object.entries(PC.stk).forEach(([t, s]) => { libre[t] = entero(s.disp); });
+  const comprar = {}, res = [];
+  for (const p of PC.pedidos) {
+    const filas = (p.items || []).map(it => {
+      if (!it.nombre) return {it, k: "nocat"};
+      for (const f of [it, ...(it.alts || [])]) {
+        const n = Number(f.cajas || it.cajas) || 1;
+        if (f.tmpl != null && (libre[f.tmpl] || 0) >= n) { libre[f.tmpl] -= n; return {it, k: f === it ? "ok" : "variante", con: f, n}; }
+      }
+      const c = comprar[it.tmpl] || (comprar[it.tmpl] = {nombre: it.nombre, cajas: 0, para: []});
+      c.cajas += Number(it.cajas) || 1; c.para.push(p.afiliado || p.contacto || p.telefono);
+      return {it, k: "falta"};
+    });
+    res.push({p, filas, completo: filas.every(f => f.k === "ok" || f.k === "variante")});
+  }
+  (PC.pedidos || []).forEach(p => (p.items || []).filter(it => !it.nombre).forEach(it => {
+    const c = comprar["?" + it.linea] || (comprar["?" + it.linea] = {nombre: it.linea + " (no está en el catálogo)", cajas: 0, para: []});
+    c.cajas += Number(it.cajas) || 1; c.para.push(p.afiliado || p.contacto || p.telefono);
+  }));
+  return {res, comprar: Object.values(comprar).sort((a, b) => a.nombre.localeCompare(b.nombre))};
+}
+function pintarPC(){
+  let d = document.getElementById("pc");
+  if (!PC.abierto) { if (d) d.remove(); return; }
+  if (!d) { d = document.createElement("div"); d.id = "pc"; d.className = "cot"; document.body.appendChild(d); d.onclick = e => { if (e.target === d) { PC.abierto = false; pintarPC(); } }; }
+  let cuerpo;
+  if (PC.cargando) cuerpo = `<p>Leyendo los pedidos y el stock de Odoo…</p>`;
+  else if (PC.error) cuerpo = `<div class="error">No se pudo leer: ${esc(PC.error)}</div>`;
+  else if (!PC.pedidos.length) cuerpo = `<p>No hay pedidos guardados. En el cotizador, tocá «📌 Guardar pedido».</p>`;
+  else {
+    const {res, comprar} = repartirPC();
+    const listos = res.filter(r => r.completo && r.p.estado === "abierto");
+    const lin = f => f.k === "ok" ? `✅ ${esc(f.it.nombre)} × ${f.n}` : f.k === "variante" ? `✅ ${esc(f.con.nombre)} × ${f.n} <small>(variante exacta de ${esc(f.it.nombre)})</small>`
+      : f.k === "nocat" ? `❓ ${esc(f.it.linea)} <small>(no está en el catálogo)</small>` : `❌ ${esc(f.it.nombre)} × ${f.it.cajas} <small>(para comprar)</small>`;
+    const ped = r => {
+      const c = (S.d && S.d.chats || []).find(x => x.telefono === r.p.telefono), abierta = ventanaAbierta(c);
+      return `<div class="pc-ped ${r.completo ? "listo" : ""}"><div class="pc-cab"><b>${esc(r.p.afiliado || "Sin afiliado")}</b>${r.p.nro_afiliado ? ` · n.º ${esc(r.p.nro_afiliado)}` : ""} · ${esc(telefono(r.p.telefono))}
+        <span class="esp"></span>${r.p.estado === "avisado" ? `<span class="st ok">Avisado</span>` : r.completo ? `<span class="st ok">✅ Completo: avisarle</span>` : `<span class="st no">Falta stock</span>`}</div>
+        <ul>${r.filas.map(f => `<li>${lin(f)}</li>`).join("")}</ul>
+        <div class="res-acc">${r.completo && r.p.estado === "abierto" ? `<button class="btn prim" type="button" onclick="avisarListo(${r.p.id})" ${abierta ? "" : 'disabled title="Pasaron más de 24 h desde su último mensaje: hace falta la plantilla de Meta"'}>Avisarle que está listo</button>` : ""}
+          <button class="btn" type="button" onclick="PC.abierto=false;pintarPC();abrir('${esc(r.p.telefono)}')">Ver charla</button>
+          ${r.p.estado === "abierto" && r.completo ? `<button class="btn" type="button" onclick="estadoPC(${r.p.id},'avisado')">Ya le avisé</button>` : ""}
+          <button class="btn" type="button" onclick="estadoPC(${r.p.id},'entregado')">Entregado</button>
+          <button class="btn peligro" type="button" onclick="estadoPC(${r.p.id},'anulado')">Anular</button></div></div>`;
+    };
+    cuerpo = `<div class="res-stk ${comprar.length ? "hayfalta" : "todo"}"><b>🛒 Lista de compra (todos los pedidos juntos)</b>
+        ${comprar.length ? `<ul>${comprar.map(c => `<li>${esc(c.nombre)} — <b>${c.cajas} ${c.cajas == 1 ? "caja" : "cajas"}</b> <small>para ${esc([...new Set(c.para)].join(", "))}</small></li>`).join("")}</ul>
+        <div class="res-acc"><button class="btn" type="button" onclick="copiarCompraPC()">Copiar lista</button></div>` : `<div>No hay nada para comprar: todo se cubre con el stock.</div>`}
+        <div class="res-fuente">Stock disponible en Odoo ahora (ya descuenta lo vendido sin entregar). Se reparte del pedido más viejo al más nuevo; si lo pedido no alcanza se usa una variante exacta (misma droga, dosis y forma).</div></div>
+      ${listos.length ? `<h4>✅ Completos, para avisar (${listos.length})</h4>${listos.map(ped).join("")}` : ""}
+      <h4>Esperando stock (${res.filter(r => !r.completo).length})</h4>${res.filter(r => !r.completo).map(ped).join("") || "<p>Ninguno.</p>"}
+      ${res.some(r => r.completo && r.p.estado === "avisado") ? `<h4>Avisados, falta entregar</h4>${res.filter(r => r.p.estado === "avisado").map(ped).join("")}` : ""}`;
+  }
+  d.innerHTML = `<div class="cot-caja"><div class="cot-cab"><h3>🛒 Para comprar</h3><span class="esp"></span><button class="btn" type="button" onclick="paraComprar()">Actualizar</button><button class="btn" type="button" onclick="PC.abierto=false;pintarPC()">Cerrar</button></div>
+    <div class="cot-cuerpo pc">${cuerpo}</div></div>`;
+}
+async function copiarCompraPC(){
+  const t = "Para comprar (pedidos IPAM Salud):\n" + repartirPC().comprar.map(c => `• ${c.nombre} — ${c.cajas} ${c.cajas == 1 ? "caja" : "cajas"}`).join("\n");
+  try { await navigator.clipboard.writeText(t); toast("Lista copiada"); } catch (e) { toast("No se pudo copiar", true); }
+}
+async function estadoPC(id, estado){
+  const txt = {avisado: "Marcarlo como avisado", entregado: "Marcarlo como entregado", anulado: "Anular este pedido"}[estado];
+  if (estado !== "avisado" && !(await preguntar(txt + "?", "Sale de la lista de «Para comprar».", txt))) return;
+  try { await rpc("medicyn_cot_pedido_estado", {p_id: id, p_estado: estado}); await paraComprar(); } catch (e) { toast(e.message, true); }
+}
+/* Avisar: deja el mensaje en la respuesta de su charla, para revisarlo y enviarlo. */
+async function avisarListo(id){
+  const r = repartirPC().res.find(x => x.p.id === id);
+  if (!r) return;
+  const cap = x => String(x || "").toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+  const w = String(r.p.afiliado || "").trim().split(/\s+/).filter(Boolean);
+  const quien = w.length > 1 ? cap(w.slice(1).join(" ") + " " + w[0]) : cap(w[0] || "");   // "PISANO TOMAS" → "Tomas Pisano"
+  const hola = cap(String(r.p.contacto || "").split(/\s+/)[0] || "");
+  const t = `Hola${hola && /^[a-záéíóúñ]{2,}$/i.test(hola) ? " " + hola : ""}, ¡ya está listo el pedido${quien ? " de " + quien : ""}! 🙌\n\n` +
+
+    r.filas.map(f => `• ${(f.con || f.it).nombre} — ${f.n} ${f.n == 1 ? "caja" : "cajas"}`).join("\n") +
+    (r.filas.some(f => f.k === "variante") ? "\n\n(Alguno es de otro laboratorio: misma droga, misma dosis.)" : "") + "\n\n[DÓNDE Y CUÁNDO RETIRARLO]";
+  PC.abierto = false; pintarPC();
+  await abrir(r.p.telefono);
+  const ta = document.getElementById("txt");
+  if (!ta || ta.disabled) { toast("No se puede escribir en esa charla (pasaron más de 24 h)", true); return; }
+  ta.value = t; alto(ta); ta.focus();
+  await rpc("medicyn_cot_pedido_estado", {p_id: id, p_estado: "avisado"}).catch(() => {});
+  toast("Quedó en la respuesta: completá dónde y cuándo retirarlo y tocá Enviar");
 }
 async function copiarConseguir(){
   const t = "Para conseguir" + (COT.paciente ? " (" + COT.paciente + ")" : "") + ":\n" + listaConseguir().map(x => `• ${x.txt}${x.cajas ? " — " + x.cajas + (x.cajas == 1 ? " caja" : " cajas") : ""} ${x.nota}`.trim()).join("\n");

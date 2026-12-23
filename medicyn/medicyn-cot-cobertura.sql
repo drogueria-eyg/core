@@ -21,13 +21,18 @@ declare
   v_txt text := medicyn__cot_txt(coalesce(p_texto, '') || ' ' || coalesce(p_perfil, ''));
   v_tel text := right(regexp_replace(coalesce(p_tel, ''), '\D', '', 'g'), 10);
   v_nums text[];
+  v_ws text[];
   v_out jsonb;
 begin
   if not public.medicyn__medy_staff() then raise exception 'Sólo Administración o Dirección'; end if;
-  select coalesce(array_agg(distinct regexp_replace(m[1], '\D', '', 'g')), '{}') into v_nums
+  select coalesce(array_agg(distinct ltrim(regexp_replace(m[1], '\D', '', 'g'), '0')), '{}') into v_nums
     from regexp_matches(coalesce(p_texto, ''), '(\d[\d.\-]{4,13}\d)', 'g') m;
 
-  with c as (
+  v_ws := string_to_array(btrim(v_txt), ' ');
+  with base as (
+    select a.nro_afiliado nro, (select array_agg(w) from regexp_split_to_table(btrim(medicyn__cot_txt(a.apellido_nombres)), ' ') w where length(w) >= 3) ws
+      from medicyn_afiliado a
+  ), c as (
     -- 1) el teléfono de la charla ya está en su ficha o quedó vinculado por Medy
     select a.nro_afiliado, 'el teléfono de la charla' por, 1 prio from medicyn_afiliado a
      where length(v_tel) = 10 and right(regexp_replace(coalesce(a.tel_celular, '') || ' ' || coalesce(a.tel_alternativo, ''), '\D', '', 'g'), 10) = v_tel
@@ -35,33 +40,35 @@ begin
     select v.nro_afiliado, 'el teléfono de la charla', 1 from medicyn_wsp_vinculo v
      where length(v_tel) = 10 and right(v.telefono, 10) = v_tel
     union all
-    -- 2) un número escrito en el pedido
-    select a.nro_afiliado, 'el n.º de afiliado del mensaje', 2 from medicyn_afiliado a where a.nro_afiliado = any(v_nums)
+    -- 2) un número escrito en el pedido (ceros adelante, puntos y guiones no importan)
+    select b.nro, 'el n.º de afiliado del mensaje', 2 from base b where ltrim(regexp_replace(b.nro, '\D', '', 'g'), '0') = any(v_nums)
     union all
     select a.nro_afiliado, 'el DNI del mensaje', 2 from medicyn_afiliado a
-     where regexp_replace(coalesce(a.nro_doc, ''), '\D', '', 'g') = any(v_nums) and coalesce(a.nro_doc, '') <> ''
+     where coalesce(a.nro_doc, '') <> '' and ltrim(regexp_replace(a.nro_doc, '\D', '', 'g'), '0') = any(v_nums)
     union all
     select a.nro_afiliado, 'el CUIL del mensaje', 2 from medicyn_afiliado a
-     where regexp_replace(coalesce(a.cuil, ''), '\D', '', 'g') = any(v_nums) and coalesce(a.cuil, '') <> ''
+     where coalesce(a.cuil, '') <> '' and ltrim(regexp_replace(a.cuil, '\D', '', 'g'), '0') = any(v_nums)
     union all
-    -- 2b) un n.º de afiliado con UN dígito distinto (receta a mano mal leída): con su nombre en el texto
-    --     cuenta como el n.º; sin nombre queda como candidato para revisar (no se elige solo)
-    select a.nro_afiliado,
-           case when nom.ok then 'un n.º casi igual al del mensaje y su nombre' else 'un n.º casi igual al del mensaje (revisalo)' end,
-           case when nom.ok then 2 else 4 end
-      from medicyn_afiliado a
-      join unnest(v_nums) n on length(n) = length(a.nro_afiliado) and length(n) >= 6 and n <> a.nro_afiliado
-       and (select count(*) from generate_series(1, length(n)) i where substr(n, i, 1) <> substr(a.nro_afiliado, i, 1)) = 1,
-      lateral (select exists (select 1 from regexp_split_to_table(btrim(medicyn__cot_txt(a.apellido_nombres)), ' ') w
-                               where length(w) >= 4 and position(' ' || w || ' ' in v_txt) > 0) ok) nom
+    -- 2b) n.º con UN dígito distinto: con su nombre o sus medicamentos cuenta; si no, para revisar
+    select b.nro,
+           case when ok.n then 'un n.º casi igual al del mensaje y su nombre o sus medicamentos' else 'un n.º casi igual al del mensaje (revisalo)' end,
+           case when ok.n then 2 else 4 end
+      from base b join unnest(v_nums) n on length(n) = length(ltrim(b.nro, '0')) and length(n) >= 6 and n <> ltrim(b.nro, '0')
+       and (select count(*) from generate_series(1, length(n)) i where substr(n, i, 1) <> substr(ltrim(b.nro, '0'), i, 1)) = 1,
+      lateral (select exists (select 1 from unnest(b.ws) w where length(w) >= 4 and medicyn__palabra_en(w, v_ws)) or medicyn__prod_en(b.nro, v_ws) > 0 n) ok
     union all
-    -- 3) apellido + algún nombre escritos en el pedido o en el perfil de WhatsApp
-
-    select a.nro_afiliado, 'el nombre del mensaje', 3 from medicyn_afiliado a,
-           lateral (select array_agg(w) ws from regexp_split_to_table(btrim(medicyn__cot_txt(a.apellido_nombres)), ' ') w where length(w) >= 3) p
-     where p.ws is not null and array_length(p.ws, 1) >= 2
-       and position(' ' || p.ws[1] || ' ' in v_txt) > 0
-       and exists (select 1 from unnest(p.ws[2:]) n where position(' ' || n || ' ' in v_txt) > 0)
+    -- 3) apellido + algún nombre (una letra mal escrita se tolera)
+    select b.nro, 'el nombre del mensaje', 3 from base b
+     where array_length(b.ws, 1) >= 2 and medicyn__palabra_en(b.ws[1], v_ws)
+       and exists (select 1 from unnest(b.ws[2:]) n where medicyn__palabra_en(n, v_ws))
+    union all
+    -- 3b) apellido: si sólo uno de los que lo tienen pide medicamentos de su autorización, es ese
+    select b.nro,
+           case when pc.n > 0 and (select count(*) from base x where x.ws[1] = b.ws[1] and medicyn__prod_en(x.nro, v_ws) > 0) = 1
+                then 'su apellido y los medicamentos que pide' else 'sólo el apellido (revisalo)' end,
+           case when pc.n > 0 and (select count(*) from base x where x.ws[1] = b.ws[1] and medicyn__prod_en(x.nro, v_ws) > 0) = 1 then 3 else 4 end
+      from base b, lateral (select medicyn__prod_en(b.nro, v_ws) n) pc
+     where length(b.ws[1]) >= 4 and medicyn__palabra_en(b.ws[1], v_ws)
   ), m as (
     select nro_afiliado, min(prio) prio, string_agg(distinct por, ', ') por from c group by 1
   )
