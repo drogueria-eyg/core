@@ -52,7 +52,7 @@ declare
   v_cands jsonb; v_elegido bigint; v_alts jsonb;
   v_out jsonb := '[]'::jsonb;
 begin
-  if not public.medicyn__medy_staff() then raise exception 'Sólo Administración o Dirección puede cotizar'; end if;
+  if not public.medicyn__puede_cotizar() then raise exception 'Sólo Administración o Dirección puede cotizar'; end if;
 
   for it in select * from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) loop
     v_marca := upper(btrim(coalesce(it ->> 'marca', '')));

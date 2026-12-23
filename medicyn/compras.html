@@ -94,6 +94,9 @@ const entero = n => Math.max(0, Math.floor(Number(n) || 0));
 const telefono = t => { t = String(t || ""); const m = t.match(/^549(\d{3})(\d{3})(\d{4})$/); return m ? `${m[1]} ${m[2]}-${m[3]}` : t; };
 const cajasTxt = n => `${n} ${n == 1 ? "caja" : "cajas"}`;
 const DIAS_COMPROMISO = 10;
+// Envío a domicilio dentro de Rosario (Diego, 23/12/26; lo mismo está en medicyn_wsp_config.envio para Medy).
+const ENVIO = {gratis_desde: 50000, costo: 5000, partes_desde: 200000};
+
 
 // Dnm y Generia: droguerías multimarca a las que se les compra lo que falta (mismas que en Crónicos).
 const DROGUERIAS = [{id: 534, nombre: "Dnm Farma S.A", corto: "Dnm"}, {id: 525, nombre: "Drogueria Generia S. R. L.", corto: "Generia"}];
@@ -320,8 +323,14 @@ function pintar(){
     const its = (pd.items || []);
     const ok = its.filter(it => it.clave).every(it => { const r = res.get(pd.id + "|" + it.clave); return r && !r.falta && !r.usados.some(u => u.de === "camino"); });
     const venc = its.some(it => it.clave && !it.vigente);
+    // Valor del pedido (PVP de lo que se entrega: afiliado + cobertura) → envío y si se justifica mandarlo en 2 partes.
+    const valor = its.filter(it => it.clave && it.vigente).reduce((a, it) => { const r = res.get(pd.id + "|" + it.clave); if (!r) return a;
+      return a + r.usados.reduce((b, u) => b + u.n * (u.p.pvp || 0), 0) + (r.falta && r.compraCon ? r.falta * (r.compraCon.pvp || 0) : 0); }, 0);
+    const hayAlgo = its.some(it => { const r = it.clave && res.get(pd.id + "|" + it.clave); return r && r.usados.some(u => u.de === "stock"); });
+    const envio = valor >= ENVIO.gratis_desde ? '<span class="chip cok" title="Pedido de $ 50.000 o más">Envío sin cargo</span>' : `<span class="chip cgris" title="Pedido de menos de $ 50.000">Envío ${pesos(ENVIO.costo)}</span>`;
+    const partes = ok ? "" : valor >= ENVIO.partes_desde && hayAlgo ? '<span class="chip cwarn" title="Más de $ 200.000: se justifica mandar primero lo que hay y el resto cuando llegue">Se puede mandar en 2 partes</span>' : '<span class="chip cgris" title="Menos de $ 200.000: se manda todo junto cuando esté completo">Mandar completo</span>';
     return `<div class="ped"><div class="pc"><b>${esc(pd.afiliado || "Sin afiliado")}</b><span>n.º ${esc(pd.nro_afiliado || "—")}</span><span class="no">· ${esc(pd.contacto || "")} · ${esc(telefono(pd.telefono))}</span>
-      <span class="esp"></span>${venc ? '<span class="chip cbad">Autorización vencida</span>' : ""}${ok ? '<span class="chip cok">✅ Completo con stock</span>' : '<span class="chip cwarn">Falta</span>'}
+      <span class="esp"></span>${venc ? '<span class="chip cbad">Autorización vencida</span>' : ""}${ok ? '<span class="chip cok">✅ Completo con stock</span>' : '<span class="chip cwarn">Falta</span>'} ${valor ? `<span class="chip cgris" title="PVP de lo que se entrega (afiliado + cobertura)">${pesos(valor)}</span>` : ""} ${valor ? envio : ""} ${partes}
       <a class="btn" href="medy.html#${encodeURIComponent(pd.telefono)}">Ver charla</a>
       <button class="btn" type="button" onclick="estado(${pd.id},'entregado')">Entregado</button><button class="btn peligro" type="button" onclick="estado(${pd.id},'anulado')">Anular</button></div>
       <ul>${its.map(it => {
@@ -339,7 +348,8 @@ function pintar(){
   app.innerHTML = `
     <div class="cab"><div><h1>Compras · pedidos de afiliados</h1><div class="sub">Droga, concentración y forma exactas a lo autorizado por IPAM; la marca es la nuestra y la cantidad por caja puede ser la más cercana (x28 por x30), con las cajas que cubren el mes y siempre que dé el margen.
       ${S.hora ? `Stock y compras de Odoo a las ${new Date(S.hora).toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit"})}.` : ""}</div></div>
-      <span class="esp"></span><button class="btn" type="button" onclick="cargar()" ${S.cargando ? "disabled" : ""}>${S.cargando ? "Actualizando…" : "Actualizar"}</button></div>
+      <span class="esp"></span><button class="btn" type="button" onclick="elegirMarcas()" title="Elige nuestra marca para cada presentación autorizada que no la tiene: con eso Medy y el portal saben qué se entrega">⭐ Elegir nuestras marcas</button><button class="btn" type="button" onclick="cargar()"
+ ${S.cargando ? "disabled" : ""}>${S.cargando ? "Actualizando…" : "Actualizar"}</button></div>
     ${S.error ? `<div class="error">${esc(S.error)}</div>` : ""}
     <div class="tarjetas">
       <div class="tj"><b>${S.pedidos.length}</b><small>pedidos abiertos</small></div>
@@ -356,6 +366,51 @@ function pintar(){
         ${Object.keys(pv).length ? Object.entries(pv).map(([p, l]) => `<div class="prov"><h3>Pedido a ${esc(p)}</h3><span class="chip cgris">${l.reduce((a, P) => a + P.faltaVig, 0)} cajas</span><button class="btn" type="button" onclick="copiar('${esc(p)}')">Copiar pedido</button></div>`).join("") : ""}</div>` : ""}
     ${S.vista === "renovar" ? `<div class="caja"><h2>Esperan la renovación de la autorización</h2><p class="ayuda">La autorización de IPAM venció: no se compra hasta que la renueven (el afiliado la gestiona con soporte, 341 692-8312). Queda acá para anticipar.</p>${tabla(ven, "faltaVen")}</div>` : ""}
     ${S.vista === "pedidos" ? `<div class="caja"><h2>Pedidos por afiliado</h2><p class="ayuda">Se arman desde la autorización: lo que pidió y no está autorizado queda anotado y no se compra.</p>${S.pedidos.map(pedidoHtml).join("") || "<p>No hay pedidos abiertos.</p>"}</div>` : ""}`;
+}
+/* Nuestra marca para cada presentación autorizada (medicyn_oferta): con eso el portal y Medy saben qué se
+   entrega y cuánto paga el afiliado. Por presentación: la que mejor cubre las dosis autorizadas (cantidad por
+   caja cercana para la mayoría), con stock, que dé el margen, la más cercana y, a igual, la de menor costo por
+   unidad. No pisa las ya elegidas. */
+async function elegirMarcas(){
+  if (!(await preguntar("Elegir nuestras marcas", "Para cada presentación autorizada que todavía no tiene marca, elijo la nuestra (misma droga, concentración y forma; con stock, margen y la cantidad por caja más cercana). Las ya elegidas no se tocan.", "Elegir y guardar"))) return;
+  toast("Eligiendo marcas… (lee el stock de todo el catálogo en Odoo)");
+  try {
+    const dosis = await rpc("medicyn_compras_dosis") || [];
+    const ids = [...new Set(S.prods.filter(p => p.activo || p.anexo).map(p => p.id))];
+    const disp = {};
+    for (let i = 0; i < ids.length; i += 400) {
+      const r = await odoo("product.product", "read", [ids.slice(i, i + 400), ["qty_available"]]);
+      (r || []).forEach(p => { disp[p.id] = (disp[p.id] || 0) + (+p.qty_available || 0); });
+    }
+    Object.entries(S.stk).forEach(([id, s]) => { disp[id] = s.disp; });   // los de pedidos: ya descuentan lo vendido
+    const lote = [];
+    let sinCand = 0;
+    for (const d of dosis) {
+      if (S.ofertas.has(d.clave)) continue;
+      const cs = S.prods.filter(p => p.pres === d.clave && (p.activo || p.anexo) && p.pvp > 0);
+      if (!cs.length) { sinCand++; continue; }
+      const D = (d.dosis || []).map(Number).filter(x => x > 0), Us = (d.unidades || []).map(Number);
+      const enc = p => {
+        if (!p.unidades) return {ok: D.length ? 0 : 0.5, dist: 9};
+        if (!D.length) return {ok: Us.includes(p.unidades) ? 1 : 0.5, dist: Us.includes(p.unidades) ? 0 : 1};
+        let ok = 0, dist = 0;
+        D.forEach(x => { const t = cajasUnid(x, p.unidades) * p.unidades; if (t >= x * 0.85 && t <= x * 1.5) ok++; dist += Math.abs(t - x) / x + (Us.includes(p.unidades) ? 0 : 0.01); });
+        return {ok: ok / D.length, dist: dist / D.length};
+      };
+      const info = cs.map(p => {
+        const e = enc(p), c = costoRepo(p);
+        const best = DROGUERIAS.map(dr => ({dr, e: esperado(p, dr.id)})).sort((a, b) => (a.e.costo ?? 1e15) - (b.e.costo ?? 1e15) || ((b.e.d ?? -1) - (a.e.d ?? -1)))[0];
+        return {p, fit: e.ok >= 0.5, ok: e.ok, dist: e.dist, stock: (disp[p.id] || 0) > 0, margen: c == null || p.pvp - c >= 0, cu: c != null && p.unidades ? c / p.unidades : null, prov: best && (best.e.costo != null || best.e.d != null || best.e.base) ? best.dr : null};
+      }).sort((a, b) => (+b.fit - +a.fit) || (+b.stock - +a.stock) || (+b.margen - +a.margen) || (a.dist - b.dist) || ((a.cu ?? 1e15) - (b.cu ?? 1e15)));
+      const x = info[0];
+      lote.push({clave: d.clave, texto: d.texto || d.clave, catalogo_id: x.p.id, proveedor_id: x.prov ? x.prov.id : null, proveedor: x.prov ? x.prov.nombre : null,
+        nota: `Elegida automáticamente ${new Date().toLocaleDateString("es-AR")}: ${[x.stock ? "con stock" : "sin stock", x.fit ? "cantidad por caja cercana" : "cantidad por caja a revisar", x.margen ? "" : "no da el margen"].filter(Boolean).join(", ")}.`});
+    }
+    let n = 0;
+    for (let i = 0; i < lote.length; i += 100) n += (await rpc("medicyn_ofrecer_lote", {p: lote.slice(i, i + 100)})).guardadas || 0;
+    toast(`Listo: ${n} presentaciones con nuestra marca${sinCand ? ` (${sinCand} sin ningún producto en el catálogo)` : ""}.`);
+    await cargar();
+  } catch (e) { toast("No se pudo: " + e.message, true); }
 }
 async function copiar(prov){
   const {pres} = calcular();
