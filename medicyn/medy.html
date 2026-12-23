@@ -696,7 +696,7 @@ function aplicarCobertura(){
     const c = it.sel && cobDe(it.sel);
     if (!c) return;
     const u = Number(it.sel.unidades);
-    if (it.por_dia == null && !it.envases && Number(c.dosis) > 0 && u) it.cajas = Math.max(1, Math.ceil(Number(c.dosis) / u));
+    if (it.por_dia == null && !it.envases && Number(c.dosis) > 0 && u) it.cajas = cajasUnid(Number(c.dosis), u);
     if (c.vigente && !it.descManual && Number(c.cobertura) > 0) { it.desc = Number(c.cobertura); it.descCob = true; }
   });
 }
@@ -705,6 +705,8 @@ function htmlCob(i){
   if (!COT.afil || !COT.cob || !it.sel || it.quitado) return "";
   const c = cobDe(it.sel);
   let t = it.porCob ? `<div class="sug">🩺 Lo tomé de su autorización (${esc(it.porCob)}).</div>` : "";
+  const ua = otraCantAut(it);
+  if (ua) t += `<div class="sug">📦 x${esc(it.sel.unidades)} en lugar de x${ua}: IPAM autoriza entregar la presentación más cercana (misma droga, concentración y forma). En el mensaje va que IPAM Salud autorizó esta.</div>`;
   if (c && c.vigente) return t + `<span class="cb ok">🩺 Autorizado · ${esc(c.cobertura)}% hasta ${fechaAR(c.hasta)}</span>`;
   if (c) return t + `<span class="cb venc">🩺 Autorización vencida el ${fechaAR(c.hasta)}</span>`;
   const otra = [...it.cands, ...it.alts].find(f => f.id !== it.sel.id && Number(f.pvp) > 0 && cobDe(f));
@@ -856,28 +858,77 @@ async function cargarStock(){
   autoStock();
   pintarCot();
 }
-/* Si lo elegido no alcanza y otra presentación de LO QUE PIDIÓ (misma marca y
-   dosis) sí está en stock, se elige esa. Las de otra marca sólo se sugieren. */
-/* Misma dosis (no ofrecer 75 mg por 25 mg) y sin pasarse mucho de lo que pidió (no cambiar x30 por x100 solo). */
-// Exacto: misma concentración y misma presentación (unidades por caja). La marca puede cambiar.
-const mismaDosis = (it, f) => !it.sel || ((!it.sel.conc || !f.conc || f.conc === it.sel.conc) && (!it.sel.unidades || !f.unidades || Number(f.unidades) === Number(it.sel.unidades)));
-
-/* Cajas de f para cubrir lo mismo que lo pedido: si escribió cuántas cajas, las mismas unidades; si no, según la dosis. */
+/* Si lo elegido no alcanza y hay en stock lo mismo en otra cantidad por caja (o, si está autorizado, una marca
+   nuestra con la misma droga, concentración y forma), se elige la más cercana. Si no, se sugiere. */
+/* Regla (orden de IPAM, Diego 23/12/26): droga, concentración y FORMA FARMACÉUTICA exactas, a rajatabla.
+   La marca es la nuestra y la cantidad por caja puede ser la más cercana que tengamos (x28 por x30, dos de x30
+   por una de x60): se dan las cajas que cubren lo indicado por mes (hasta un 15% menos, como el portal) sin
+   pasarse de un 50%, y siempre que dé el margen. Al afiliado se le dice que IPAM Salud autorizó esa presentación. */
+const cajasUnid = (n, u) => Math.max(1, Math.ceil(n / u - 0.15));
+// Unidades por mes que hay que cubrir: las cajas que escribió, la dosis de la receta, la de la autorización o lo pedido.
+function necesita(it, f){
+  const s = it.sel || f;
+  if (!s) return null;
+  if (it.uBase === undefined) { it.uBase = Number(it.unidades) || Number(s.unidades) || null; it.cajasBase = Number(it.envases) || Number(it.cajas) || 1; }
+  const c = cobDe(s);
+  if (it.envases && it.uBase) return Number(it.envases) * it.uBase;
+  if (Number(it.por_dia) > 0) return Number(it.por_dia) * 30;
+  if (c && Number(c.dosis) > 0) return Number(c.dosis);
+  return it.uBase ? it.cajasBase * it.uBase : null;
+}
+// Forma farmacéutica leída del envase ("10 mg comp.rec.x 28" → comp|rec): sólo para las alternativas sin equivalencia cargada.
+function formaDe(f){
+  const t = String(f && f.nombre || "").split(" - ").slice(1).join(" ").toLowerCase().replace(/\s+/g, " ");
+  const base = (t.match(/\b(comp|caps|c[aá]ps|grag|sob|jbe|jarabe|susp|gts|gotas|sol|amp|iny|aer|inh|crema|gel|ung|parche|sup|[oó]vulo|polvo|pvo)/) || [])[1] || "";
+  const mods = ["rec", "lib", "ap", "lp", "mr", "xr", "retard", "disp", "buco", "efer", "mast", "subl", "vag"].filter(m => new RegExp("[\\s.]" + m + "\\b").test(" " + t)).sort().join(".");
+  return base ? base.replace(/^c[aá]ps$/, "caps") + "|" + mods : "";
+}
+// Misma droga, concentración y forma (exacto) y cantidad por caja cercana. Con autorización, sólo sus equivalentes
+// exactos; equivalencias de otra forma u otra sal, nunca.
+function mismaDosis(it, f){
+  if (!it.sel) return true;
+  if (["forma", "sal", "conflicto"].includes(f.nivel)) return false;
+  const c = cobDe(it.sel), ids = c && (c.ids || []).map(Number);
+  if (ids && ids.length && ids.includes(Number(it.sel.id)) && !ids.includes(Number(f.id))) return false;
+  if (it.sel.conc && f.conc && f.conc !== it.sel.conc) return false;
+  if (f.nivel && f.nivel !== "exacta" && !(ids && ids.includes(Number(f.id)))) { const a = formaDe(it.sel), b = formaDe(f); if (!a || !b || a !== b) return false; }
+  return cercana(it, f);
+}
+function cercana(it, f){
+  const n = necesita(it, f), u = Number(f && f.unidades);
+  if (!(n > 0 && u > 0)) return !it.sel || !it.sel.unidades || !u || u === Number(it.sel.unidades);
+  const t = cajasUnid(n, u) * u;
+  return t >= n * 0.85 && t <= n * 1.5;
+}
+/* Cajas de f para cubrir lo mismo que lo pedido (en unidades por mes). */
 function cajasDe(it, f){
-  const u0 = Number(it.sel && it.sel.unidades), u1 = Number(f && f.unidades);
-  if (it.envases && u0 > 0 && u1 > 0) return Math.max(1, Math.ceil((Number(it.cajas) || 1) * u0 / u1));
+  const n = necesita(it, f), u1 = Number(f && f.unidades);
+  if (n > 0 && u1 > 0) return cajasUnid(n, u1);
   return cajasPara(f, it.por_dia);
 }
-function noSobra(it, f){
-  const u0 = (Number(it.cajas) || 1) * Number(it.sel && it.sel.unidades), u1 = cajasDe(it, f) * Number(f.unidades);
-  return !(u0 > 0 && u1 > 0) || u1 <= u0 * 1.5;
+// Margen de entregar f en el mes: PVP de lo entregado (afiliado + cobertura) menos el costo. Sin costo, no se mide.
+const margenF = (it, f) => Number(f.costo) > 0 && Number(f.pvp) > 0 ? cajasDe(it, f) * (Number(f.pvp) - Number(f.costo)) : null;
+const daMargen = (it, f) => { const m = margenF(it, f); return m == null || m >= 0; };
+// La más cercana a lo pedido: menos diferencia de unidades en el mes; a igual, la misma cantidad por caja.
+const distU = (it, f) => { const n = necesita(it, f), u = Number(f.unidades); return n > 0 && u > 0 ? Math.abs(cajasDe(it, f) * u - n) + (u === Number(it.uBase) ? 0 : 0.5) : 0; };
+// Unidades por caja de lo autorizado (ej. "NEDAL 10 MG comp x 30" → 30).
+function unidAut(c){
+  if (!c) return null;
+  const u = Number(c.ficha && c.ficha.unidades);
+  if (u) return u;
+  const m = String(c.producto || "").match(/x\s*(\d{1,3})\b/i) || String(c.producto || "").match(/(\d{1,3})\s*(?:comp|caps|c[aá]ps|tab|grag|sob)/i);
+  return m ? Number(m[1]) : null;
 }
+const otraCantAut = it => { const c = it.sel && cobDe(it.sel), ua = unidAut(c), u = Number(it.sel && it.sel.unidades); return c && ua && u && ua !== u ? ua : null; };
 function autoStock(){
   COT.items.forEach(it => {
     if (!it.sel || it.quitado || it.tocado) return;
     const d = dispF(it.sel);
     if (d == null || d >= (Number(it.cajas) || 0)) return;
-    const otra = it.cands.find(f => f.id !== it.sel.id && f.conc === it.sel.conc && noSobra(it, f) && Number(f.pvp) > 0 && (dispF(f) || 0) >= cajasDe(it, f));
+    // Lo que pidió en otra cantidad por caja; si está autorizado, también nuestras marcas exactas.
+    const c = cobDe(it.sel), pool = c && c.vigente ? [...it.cands, ...it.alts] : it.cands;
+    const otra = pool.filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f) && daMargen(it, f) && (dispF(f) || 0) >= cajasDe(it, f))
+      .sort((a, b) => distU(it, a) - distU(it, b) || cajasDe(it, a) * a.pvp - cajasDe(it, b) * b.pvp)[0];
     if (otra) { const ant = it.sel; elegirSilencio(it, otra); it.autoStock = nombreCorto(ant); }
   });
 }
@@ -946,13 +997,13 @@ function sugDe(i){
   if (barata) t += `<div class="sug">💡 Más barata y con stock: ${link(barata)} · ${cj(barata)} ${plata(mes(barata))} PVP (−${Math.round((1 - mes(barata) / actual) * 100)}% en el mes)</div>`;
   return t;
 }
-/* La alternativa (misma droga y dosis) más barata en el mes que SÍ alcanza con el stock. */
+/* La alternativa (misma droga, concentración y forma) que SÍ alcanza con el stock y da el margen:
+   la cantidad por caja más cercana y, a igual, la más barata en el mes. */
 function altEnStock(it){
   if (!it.sel) return null;
   const mes = f => cajasDe(it, f) * Number(f.pvp);
-  return [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f) && entero(dispF(f)) >= cajasDe(it, f))
-
-    .sort((a, b) => mes(a) - mes(b))[0] || null;
+  return [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f) && daMargen(it, f) && entero(dispF(f)) >= cajasDe(it, f))
+    .sort((a, b) => distU(it, a) - distU(it, b) || mes(a) - mes(b))[0] || null;
 }
 function listaConseguir(){
   const r = [];
@@ -988,9 +1039,10 @@ function resumenStock(){
    y forma) si hay; si no, lo que falta de todos los pedidos va a UNA lista de
    compra; al afiliado se le avisa recién cuando su pedido está completo. */
 const ficha1 = f => ({id: f.id, tmpl: f.tmpl, nombre: nombreCorto(f), conc: f.conc || "", unidades: Number(f.unidades) || null});
-/* El pedido se arma DESDE LA AUTORIZACIÓN (medicyn_cot_pedido_armar): presentación exacta a lo autorizado
-   (droga, concentración, forma y unidades por caja); la marca la elegimos nosotros. Lo que pidió y no está
-   autorizado queda anotado y no se compra. */
+/* El pedido se arma DESDE LA AUTORIZACIÓN (medicyn_cot_pedido_armar): droga, concentración y forma exactas a lo
+   autorizado; la marca la elegimos nosotros y la cantidad por caja puede ser la más cercana (eso lo resuelve Compras).
+   Lo que pidió y no está autorizado queda anotado y no se compra. */
+
 async function guardarPedido(){
   if (!COT.afil) { toast("Primero tiene que quedar identificado el afiliado (arriba de la tabla)", true); return; }
   const vivos = COT.items.filter(it => !it.quitado);
@@ -1113,6 +1165,7 @@ async function copiarConseguir(){
 }
 function elegir(i, f){
   const it = COT.items[i];
+  if (it.sel && f.conc !== it.sel.conc) it.uBase = undefined;   // otra cosa (buscada a mano): se vuelve a medir lo que pide
   const n = cajasDe(it, f); it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = n;
   it.buscando = false; it.encontrados = null; it.quitado = false; it.tocado = true; it.autoStock = null;
   descSegunCob(it);
@@ -1137,7 +1190,8 @@ function textoMensaje(){
   let total = 0;
   for (const it of vivos) {
     const c = cuenta(it); total += c.precio;
-    t += `• ${nombreCorto(it.sel)} — ${it.cajas} ${it.cajas == 1 ? "caja" : "cajas"} — ${plata(c.precio)}\n`;
+    const ua = otraCantAut(it);
+    t += `• ${nombreCorto(it.sel)} — ${it.cajas} ${it.cajas == 1 ? "caja" : "cajas"} — ${plata(c.precio)}${ua ? ` (IPAM Salud autorizó esta presentación en lugar de la caja de ${ua})` : ""}\n`;
   }
   const faltan = COT.items.filter(it => !it.sel && !it.quitado);
   if (faltan.length) t += `\nTodavía estamos consultando: ${faltan.map(it => it.linea).join(", ")}.\n`;

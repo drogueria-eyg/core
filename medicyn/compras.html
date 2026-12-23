@@ -9,7 +9,10 @@
 <style>
   /* Compras de los pedidos de afiliados (IPAM Salud - Medycin), fuera del Asistente.
      Regla (Diego, 23/12/26): trabajamos NUESTRAS marcas, pero droga, concentración,
-     forma y presentación (unidades por caja) son EXACTAS a lo autorizado por IPAM.
+     forma son EXACTAS a lo autorizado por IPAM; la cantidad por caja puede ser la más
+     cercana que haya (orden de IPAM, 23/12/26: x28 por x30), con las cajas que cubren
+     lo autorizado por mes y siempre que dé el margen (PVP de lo entregado − costo).
+
      Cada pedido se arma desde la autorización del afiliado (medicyn_cot_pedido_armar).
      Acá se cruza todo, en vivo, contra Odoo:
        · stock disponible (físico menos lo vendido sin entregar),
@@ -127,8 +130,30 @@ async function cargar(){
   } catch (e) { S.error = e.message; }
   S.cargando = false; pintar();
 }
-// Productos EXACTOS para un renglón: misma presentación (droga|conc|forma) y mismas unidades por caja.
-const candidatos = it => S.prods.filter(p => p.pres === it.clave && (it.unidades == null || p.unidades === +it.unidades) && (p.activo || p.anexo));
+/* Productos para un renglón. Droga, concentración y forma (la presentación, droga|conc|forma) son EXACTAS.
+   La cantidad por caja puede ser la más cercana que haya (orden de IPAM, 23/12/26: x28 por x30, 2 de x30 por
+   una de x60): se dan las cajas que cubren lo autorizado por mes (misma cuenta que el portal: hasta un 15% menos),
+   sin pasarse de un 50%. */
+function necesita(it){   // unidades por mes autorizadas (o las cajas fijadas a mano × su cantidad)
+  const u = +it.unidades || 0, d = +it.dosis || 0;
+  if (d > 0 && (!it.cajas_por_dosis || +it.cajas === +it.cajas_por_dosis)) return d;
+  return u ? (+it.cajas || 1) * u : null;
+}
+const cajasUnid = (n, u) => Math.max(1, Math.ceil(n / u - 0.15));
+const cajasDe = (it, p) => { const n = necesita(it); return n && p.unidades ? cajasUnid(n, p.unidades) : (+it.cajas || 1); };
+function cercana(it, p){
+  const n = necesita(it);
+  if (!n || !p.unidades) return it.unidades == null || p.unidades == null || p.unidades === +it.unidades;
+  const t = cajasUnid(n, p.unidades) * p.unidades;
+  return t >= n * 0.85 && t <= n * 1.5;
+}
+const otraCant = (it, p) => !!(p && p.unidades && it.unidades && p.unidades !== +it.unidades);
+const distancia = (it, p) => { const n = necesita(it); return n && p.unidades ? Math.abs(cajasDe(it, p) * p.unidades - n) : otraCant(it, p) ? 999 : 0; };
+const candidatos = it => S.prods.filter(p => p.pres === it.clave && (p.activo || p.anexo) && cercana(it, p));
+// Lo que nos cuesta reponer una caja (la mejor de Dnm/Generia) y el margen de entregar p en un renglón:
+// se factura el PVP de lo que se entrega (como en el portal: lo paga el afiliado y la cobertura) menos el costo.
+const costoRepo = p => { const cs = DROGUERIAS.map(d => esperado(p, d.id).costo).filter(c => c != null); return cs.length ? Math.min(...cs) : null; };
+const margenDe = (it, p, costo) => costo == null || !(p.pvp > 0) ? null : cajasDe(it, p) * (p.pvp - costo);
 
 // Stock disponible y en camino, en vivo desde Odoo (por variante de producto = id del catálogo).
 async function stockVivo(ids){
@@ -185,16 +210,28 @@ function esperado(p, pv){
   const reciente = ult && Date.now() - new Date(ult.fecha) <= 90 * 864e5;
   return {pv, d, base, ult, costo: reciente ? ult.precio : d != null && p.pvp > 0 ? p.pvp * (1 - d / 100) : null, real: !!reciente};
 }
-// La mejor opción de compra entre los productos exactos × Dnm/Generia: menor costo esperado.
-function mejorCompra(cands, clave){
-  const of = S.ofertas.get(clave);
+/* La mejor opción de compra entre los productos de la presentación × Dnm/Generia: primero las que dan margen,
+   después la de más margen en el mes (PVP − costo esperado, por las cajas que hacen falta), y a igual margen
+   la cantidad por caja más cercana a lo autorizado. Si ya elegimos producto (oferta), ése. */
+function mejorCompra(cands, it){
+  const of = S.ofertas.get(it.clave);
   const lista = of ? cands.filter(p => p.id === +of.catalogo_id) : cands;
   let best = null;
   const nivel = e => e.costo != null ? 3 : e.d != null ? 2 : e.base ? 1 : 0;
+  const mejor = (e, b) => {
+    if (!b) return true;
+    const ok = x => x.margen == null || x.margen >= 0;
+    if (ok(e) !== ok(b)) return ok(e);
+    if (e.n !== b.n) return e.n > b.n;
+    if (e.n === 3 && e.margen != null && b.margen != null && Math.abs(e.margen - b.margen) >= 1) return e.margen > b.margen;
+    if (e.n === 3 && (e.margen == null || b.margen == null) && e.costo !== b.costo) return e.costo * cajasDe(it, e.p) < b.costo * cajasDe(it, b.p);
+    if (e.n === 2 && e.d !== b.d) return e.d > b.d;
+    return distancia(it, e.p) < distancia(it, b.p) || (distancia(it, e.p) === distancia(it, b.p) && (e.p.pvp || 1e15) < (b.p.pvp || 1e15));
+  };
   (lista.length ? lista : cands).forEach(p => DROGUERIAS.forEach(dr => {
     if (of && of.proveedor_id && +of.proveedor_id !== dr.id) return;
-    const e = {...esperado(p, dr.id), p}; e.n = nivel(e);
-    if (!best || e.n > best.n || (e.n === best.n && (e.n === 3 ? e.costo < best.costo : e.n === 2 ? e.d > best.d : (p.pvp || 1e15) < (best.p.pvp || 1e15)))) best = e;
+    const e = {...esperado(p, dr.id), p}; e.n = nivel(e); e.margen = margenDe(it, p, e.costo);
+    if (mejor(e, best)) best = e;
   }));
   if (best && best.n === 0) best.pv = DROGUERIAS[0].id;
   if (best) best.elegida = !!of;
@@ -202,32 +239,55 @@ function mejorCompra(cands, clave){
 }
 
 /* Reparto: primero las autorizaciones vigentes, del pedido más viejo al más nuevo; después las vencidas.
-   De cada presentación se usa primero el producto que ya elegimos (oferta), después el de más stock. */
+   Por renglón: primero un solo producto que lo cubra entero (el que elegimos, después la cantidad por caja más
+   cercana, después el de más stock; los que no dan margen al final); si ninguno alcanza, se junta de varios.
+   Lo que falta se cuenta en unidades y se compra en cajas del producto elegido para comprar. */
 function calcular(){
   const libre = {}; Object.entries(S.stk).forEach(([id, s]) => { libre[id] = entero(s.disp); });
   const camino = {}; Object.entries(S.camino).forEach(([id, l]) => { camino[id] = l.reduce((a, x) => a + entero(x.n), 0); });
-  const pres = new Map();   // clave|unidades → {it modelo, cands, vig, ven, stockUsado, faltaVig, faltaVen, camino}
+  const pres = new Map();   // clave → {it modelo, cands, vig, ven, conStock, enCamino, faltaVig, faltaVen, pend}
   const filas = [];
   S.pedidos.forEach(pd => (pd.items || []).forEach(it => { if (it.clave) filas.push({pd, it}); }));
   filas.sort((a, b) => (+b.it.vigente - +a.it.vigente) || (new Date(a.pd.creado_en) - new Date(b.pd.creado_en)));
   const res = new Map();
   for (const {pd, it} of filas) {
-    const k = it.clave + "|" + (it.unidades || "?");
-    if (!pres.has(k)) pres.set(k, {it, cands: candidatos(it), vig: 0, ven: 0, c100: 0, c40: 0, conStock: 0, enCamino: 0, faltaVig: 0, faltaVen: 0, para: []});
-    const P = pres.get(k), n = +it.cajas || 1, of = S.ofertas.get(it.clave);
+    const cs = candidatos(it);
+    if (!pres.has(it.clave)) pres.set(it.clave, {it, cands: cs, vig: 0, ven: 0, c100: 0, c40: 0, conStock: 0, enCamino: 0, faltaVig: 0, faltaVen: 0, para: [], pend: []});
+    const P = pres.get(it.clave), n = +it.cajas || 1, of = S.ofertas.get(it.clave);
+    cs.forEach(p => { if (!P.cands.includes(p)) P.cands.push(p); });
     it.vigente ? P.vig += n : P.ven += n;
     if (+it.cobertura === 100) P.c100 += n; else P.c40 += n;
     P.para.push((pd.afiliado || "").split(" ").slice(0, 2).join(" "));
-    let resta = n; const usados = [];
-    const orden = P.cands.slice().sort((a, b) => (+(of && b.id === +of.catalogo_id) - +(of && a.id === +of.catalogo_id)) || ((libre[b.id] || 0) - (libre[a.id] || 0)));
-    for (const p of orden) { const t = Math.min(resta, libre[p.id] || 0); if (t > 0) { libre[p.id] -= t; resta -= t; usados.push({p, n: t, de: "stock"}); } if (!resta) break; }
-    P.conStock += n - resta;
-    for (const p of orden) { if (!resta) break; const t = Math.min(resta, camino[p.id] || 0); if (t > 0) { camino[p.id] -= t; resta -= t; usados.push({p, n: t, de: "camino"}); } }
-    P.enCamino += usados.filter(u => u.de === "camino").reduce((a, u) => a + u.n, 0);
-    if (resta) it.vigente ? P.faltaVig += resta : P.faltaVen += resta;
-    res.set(pd.id + "|" + it.clave, {usados, falta: resta, sinProducto: !P.cands.length});
+    // Lo que falta, en unidades (sin unidades conocidas, en cajas). Alcanza con quedar a menos del 15%.
+    const N = necesita(it), U = p => N ? (p.unidades || +it.unidades || N / n) : 1, tol = N ? N * 0.15 : 0;
+    let rem = N || n;
+    const faltan = p => rem <= tol ? 0 : Math.max(1, Math.ceil(rem / U(p) - (N ? 0.15 : 0)));
+    const usados = [];
+    const tomar = (p, t, de) => { rem -= t * U(p); usados.push({p, n: t, de}); };
+    const malo = p => { const m = margenDe(it, p, costoRepo(p)); return m != null && m < 0; };
+    const orden = cs.slice().sort((a, b) => (+malo(a) - +malo(b)) || (+(of && b.id === +of.catalogo_id) - +(of && a.id === +of.catalogo_id))
+      || (distancia(it, a) - distancia(it, b)) || ((libre[b.id] || 0) - (libre[a.id] || 0)));
+    for (const [bolsa, de] of [[libre, "stock"], [camino, "camino"]]) {
+      if (rem <= tol) break;
+      const uno = orden.find(p => (bolsa[p.id] || 0) >= faltan(p));
+      if (uno) { const t = faltan(uno); bolsa[uno.id] -= t; tomar(uno, t, de); continue; }
+      for (const p of orden) { const t = Math.min(faltan(p), bolsa[p.id] || 0); if (t > 0) { bolsa[p.id] -= t; tomar(p, t, de); } if (rem <= tol) break; }
+    }
+    const cuenta = de => usados.filter(u => u.de === de).reduce((a, u) => a + u.n, 0);
+    P.conStock += cuenta("stock"); P.enCamino += cuenta("camino");
+    const r = {usados, falta: 0, sinProducto: !cs.length, it};
+    if (rem > tol) P.pend.push({r, it, rem, N, U: p => N ? (p.unidades || +it.unidades || N / n) : 1});
+    res.set(pd.id + "|" + it.clave, r);
   }
-  pres.forEach(P => { P.compra = P.cands.length ? mejorCompra(P.cands, P.it.clave) : null; });
+  pres.forEach(P => {
+    P.compra = P.cands.length ? mejorCompra(P.cands, (P.pend[0] || {}).it || P.it) : null;
+    P.pend.forEach(x => {
+      const p = P.compra && P.compra.p;
+      x.r.falta = p ? Math.max(1, Math.ceil(x.rem / x.U(p) - (x.N ? 0.15 : 0))) : Math.max(1, Math.ceil(x.rem / x.U({})));
+      x.r.compraCon = p || null;
+      x.it.vigente ? P.faltaVig += x.r.falta : P.faltaVen += x.r.falta;
+    });
+  });
   return {pres: [...pres.values()].sort((a, b) => String(a.it.producto).localeCompare(b.it.producto)), res};
 }
 
@@ -239,15 +299,16 @@ function pintar(){
   const sinProd = pres.filter(P => !P.cands.length);
   const filaCompra = (P, k) => {
     const c = P.compra, n = P[k];
-    return `<tr><td><b>${esc(P.it.pres || P.it.clave)}</b> · x${esc(P.it.unidades || "?")}<small>autorizado como ${esc(P.it.producto)}</small></td>
+    const m = c && c.costo != null && c.p.pvp > 0 ? n * (c.p.pvp - c.costo) : null;
+    return `<tr><td><b>${esc(P.it.pres || P.it.clave)}</b> · autorizado x${esc(P.it.unidades || "?")}<small>autorizado como ${esc(P.it.producto)}</small></td>
       <td class="n"><b>${n}</b></td>
-      <td>${c ? `${esc(c.p.nombre)}${c.elegida ? ' <span class="chip cok">la que elegimos</span>' : ""}<small>${esc(c.p.lab || "")}${P.cands.length > 1 ? ` · ${P.cands.length} marcas exactas` : ""}</small>` : '<span class="chip cbad">No hay producto exacto en el catálogo</span>'}</td>
+      <td>${c ? `${esc(c.p.nombre)}${c.elegida ? ' <span class="chip cok">la que elegimos</span>' : ""}${otraCant(P.it, c.p) ? ` <span class="chip cwarn" title="Orden de IPAM: se entrega la cantidad por caja más cercana">x${c.p.unidades} en lugar de x${esc(P.it.unidades)}</span>` : ""}<small>${esc(c.p.lab || "")}${P.cands.length > 1 ? ` · ${P.cands.length} opciones (misma droga, concentración y forma)` : ""}</small>` : '<span class="chip cbad">No hay producto en el catálogo</span>'}</td>
       <td>${c ? `<b>${esc(provCorto(c.pv))}</b><small>${c.ult ? `última compra ${pesos(c.ult.precio)} el ${fecha(c.ult.fecha)}` : c.d != null ? `${Math.round(c.d)}% s/PVP según ${esc(c.base)} (estimado: confirmar precio)` : c.base ? "trabaja el laboratorio, sin descuento medido: cotizar" : "sin historial: cotizar"}</small>` : ""}</td>
       <td class="n">${c && c.costo != null ? pesos(c.costo * n) : "—"}<small>${c && c.costo != null ? pesos(c.costo) + " c/u" + (c.real ? "" : " (estimado)") : ""}</small></td>
-
+      <td class="n">${m == null ? "—" : `<b style="color:${m < 0 ? "var(--err)" : "var(--okc)"}">${pesos(m)}</b><small>${Math.round(m / (n * c.p.pvp) * 100)}% del PVP${m < 0 ? " · no da el margen" : ""}</small>`}</td>
       <td><small>${esc([...new Set(P.para)].join(", "))}</small>${P.c100 && P.c40 ? '<span class="chip c100">100</span> <span class="chip c40">40</span>' : P.c100 ? '<span class="chip c100">100%</span>' : '<span class="chip c40">40%</span>'}</td></tr>`;
   };
-  const tabla = (lista, k) => lista.length ? `<table><thead><tr><th>Presentación exacta</th><th class="n">Cajas</th><th>Producto a comprar</th><th>Proveedor</th><th class="n">Costo est.</th><th>Para</th></tr></thead>
+  const tabla = (lista, k) => lista.length ? `<table><thead><tr><th>Presentación (droga, concentración y forma)</th><th class="n">Cajas</th><th>Producto a comprar</th><th>Proveedor</th><th class="n">Costo est.</th><th class="n" title="PVP de lo que se entrega (afiliado + cobertura) menos el costo">Margen est.</th><th>Para</th></tr></thead>
     <tbody>${lista.map(P => filaCompra(P, k)).join("")}</tbody></table>` : `<p>Nada: todo se cubre con stock o con lo que ya está en camino.</p>`;
   const porProv = lista => { const m = {}; lista.forEach(P => { if (!P.compra) return; const pv = provCorto(P.compra.pv); (m[pv] = m[pv] || []).push(P); }); return m; };
   const pv = porProv(vig);
@@ -262,15 +323,17 @@ function pintar(){
       <ul>${its.map(it => {
         if (!it.clave) return `<li class="no">✖ ${esc(it.texto)} <span class="chip cgris">${esc(it.nota || "no autorizado")}</span></li>`;
         const r = res.get(pd.id + "|" + it.clave) || {usados: [], falta: +it.cajas};
-        const st = r.sinProducto ? '<span class="chip cbad">sin producto exacto</span>' : r.falta ? `<span class="chip cbad">comprar ${r.falta}</span>` : r.usados.some(u => u.de === "camino") ? '<span class="chip cwarn">en camino</span>' : '<span class="chip cok">en stock</span>';
-        const con = r.usados.map(u => `${esc(u.p.nombre)} ×${u.n}${u.de === "camino" ? " (en camino)" : ""}`).join(" + ");
+        const st = r.sinProducto ? '<span class="chip cbad">sin producto en el catálogo</span>' : r.falta ? `<span class="chip cbad">comprar ${r.falta}</span>` : r.usados.some(u => u.de === "camino") ? '<span class="chip cwarn">en camino</span>' : '<span class="chip cok">en stock</span>';
+        const con = r.usados.map(u => `${esc(u.p.nombre)} ×${u.n}${u.de === "camino" ? " (en camino)" : ""}`).join(" + ")
+          + (r.falta && r.compraCon ? `${r.usados.length ? " + " : ""}${esc(r.compraCon.nombre)} ×${r.falta} (a comprar)` : "");
+        const otra = [...r.usados.map(u => u.p), r.falta ? r.compraCon : null].find(p => otraCant(it, p));
         return `<li>${esc(it.pres || it.clave)} · x${esc(it.unidades || "?")} — <b>${cajasTxt(+it.cajas)}</b> <span class="chip ${+it.cobertura === 100 ? "c100" : "c40"}">${esc(it.cobertura)}%</span>
           ${it.vigente ? `<small style="display:inline">vigente hasta ${fecha(it.hasta)}</small>` : `<span class="chip cbad">venció ${fecha(it.hasta)}</span>`} ${st}
-          ${con ? `<small>con ${con}</small>` : ""}${it.nota ? `<small>⚠️ ${esc(it.nota)}</small>` : ""}</li>`;
+          ${con ? `<small>con ${con}</small>` : ""}${otra ? `<small>📦 Otra cantidad por caja (x${otra.unidades} en lugar de x${esc(it.unidades)}): IPAM autoriza entregar la presentación más cercana. Avisarle al afiliado que IPAM Salud autorizó esa.</small>` : ""}${it.nota ? `<small>⚠️ ${esc(it.nota)}</small>` : ""}</li>`;
       }).join("")}</ul></div>`;
   };
   app.innerHTML = `
-    <div class="cab"><div><h1>Compras · pedidos de afiliados</h1><div class="sub">Presentación exacta a lo autorizado por IPAM (droga, concentración, forma y unidades por caja); la marca es la nuestra.
+    <div class="cab"><div><h1>Compras · pedidos de afiliados</h1><div class="sub">Droga, concentración y forma exactas a lo autorizado por IPAM; la marca es la nuestra y la cantidad por caja puede ser la más cercana (x28 por x30), con las cajas que cubren el mes y siempre que dé el margen.
       ${S.hora ? `Stock y compras de Odoo a las ${new Date(S.hora).toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit"})}.` : ""}</div></div>
       <span class="esp"></span><button class="btn" type="button" onclick="cargar()" ${S.cargando ? "disabled" : ""}>${S.cargando ? "Actualizando…" : "Actualizar"}</button></div>
     ${S.error ? `<div class="error">${esc(S.error)}</div>` : ""}
@@ -281,9 +344,9 @@ function pintar(){
       <div class="tj"><b>${tot("faltaVen")}</b><small>cajas que esperan la renovación de la autorización</small></div>
       <div class="tj"><b>${tot("c100")} · ${tot("c40")}</b><small>cajas al 100% · al 40%</small></div>
     </div>
-    ${sinProd.length ? `<div class="nota">⚠️ ${sinProd.length} presentación${sinProd.length == 1 ? "" : "es"} sin ningún producto exacto en el catálogo (misma droga, concentración, forma y unidades): ${sinProd.map(P => esc(P.it.producto)).join(", ")}. Hay que darla${sinProd.length == 1 ? "" : "s"} de alta o revisar la autorización.</div>` : ""}
+    ${sinProd.length ? `<div class="nota">⚠️ ${sinProd.length} presentación${sinProd.length == 1 ? "" : "es"} sin ningún producto en el catálogo (misma droga, concentración y forma, en una cantidad por caja cercana): ${sinProd.map(P => esc(P.it.producto)).join(", ")}. Hay que darla${sinProd.length == 1 ? "" : "s"} de alta o revisar la autorización.</div>` : ""}
     <div class="tabs">${[["comprar", "Para comprar ya"], ["renovar", "Esperan renovación"], ["pedidos", "Pedidos por afiliado"]].map(([k, t]) => `<button type="button" class="${S.vista === k ? "on" : ""}" onclick="S.vista='${k}';pintar()">${t}</button>`).join("")}</div>
-    ${S.vista === "comprar" ? `<div class="caja"><h2>Para comprar ya</h2><p class="ayuda">Sólo renglones con la autorización vigente. Ya descuenta el stock disponible (físico menos lo vendido sin entregar) y lo pedido a proveedores que no llegó. El proveedor sale de nuestras compras a Dnm y Generia: el menor costo esperado sobre PVP.</p>
+    ${S.vista === "comprar" ? `<div class="caja"><h2>Para comprar ya</h2><p class="ayuda">Sólo renglones con la autorización vigente. Ya descuenta el stock disponible (físico menos lo vendido sin entregar) y lo pedido a proveedores que no llegó. El proveedor sale de nuestras compras a Dnm y Generia: primero lo que da margen y, entre eso, el de más margen en el mes; a igual margen, la cantidad por caja más cercana a la autorizada.</p>
         ${tabla(vig, "faltaVig")}
         ${Object.keys(pv).length ? Object.entries(pv).map(([p, l]) => `<div class="prov"><h3>Pedido a ${esc(p)}</h3><span class="chip cgris">${l.reduce((a, P) => a + P.faltaVig, 0)} cajas</span><button class="btn" type="button" onclick="copiar('${esc(p)}')">Copiar pedido</button></div>`).join("") : ""}</div>` : ""}
     ${S.vista === "renovar" ? `<div class="caja"><h2>Esperan la renovación de la autorización</h2><p class="ayuda">La autorización de IPAM venció: no se compra hasta que la renueven (el afiliado la gestiona con soporte, 341 692-8312). Queda acá para anticipar.</p>${tabla(ven, "faltaVen")}</div>` : ""}
