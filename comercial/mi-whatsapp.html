@@ -44,6 +44,14 @@
   .b.in{align-self:flex-start;background:#fff}
   .b.out{align-self:flex-end;background:#DCF5E6}
   .b .h{display:block;font-size:11px;color:var(--gris2);margin-top:3px;text-align:right}
+  /* Adjuntos: se bajan de Meta recién cuando se tocan */
+  .adj{display:inline-flex;align-items:center;gap:6px;margin-top:4px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--teal-deep);font:inherit;font-size:13px;cursor:pointer}
+  .adj:disabled{opacity:.6;cursor:default}
+  .b audio{display:block;width:260px;max-width:100%;margin-top:4px}
+  .b img.foto,.b video{display:block;max-width:320px;max-height:360px;border-radius:8px;margin-top:4px}
+  .b img.stk{display:block;width:120px;margin-top:4px}
+  /* El cartel del portal (abajo a la derecha) no tapa el botón Enviar */
+  #pv-raiz{bottom:92px !important}
   .resp{display:flex;gap:8px;padding:12px 18px;background:#fff;border-top:1px solid var(--line)}
   .resp textarea{flex:1;resize:none;height:44px;padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit}
   .aviso{padding:10px 18px;background:var(--warnbg);color:var(--warn);font-size:13px}
@@ -226,6 +234,35 @@ async function abrir(tel, silencioso){
   pintarLista(); pintarChat(silencioso);
 }
 
+/* Mensaje del chat. Audios, fotos, videos, documentos y stickers llevan un botón que los baja de Meta al tocarlo. */
+const ADJ={audio:"▶ Escuchar audio",image:"🖼 Ver foto",video:"🎬 Ver video",document:"📄 Abrir documento",sticker:"Ver sticker"};
+function burbuja(m){
+  let txt=m.texto||"["+(m.tipo||"mensaje")+"]", extra="";
+  if(ADJ[m.tipo]){
+    txt=txt.replace(/^\[(audio|imagen|video|documento|sticker)\]\s*/,"");
+    const ya=ST.adj?.[m.wamid];
+    extra=ya?adjHtml(m.tipo,ya):`<button class="adj" data-w="${esc(m.wamid)}" data-t="${m.tipo}">${ADJ[m.tipo]}</button>`;
+  }
+  return `<div class="b ${m.sentido}">${txt?esc(txt):""}${extra}<span class="h">${hora(m.ts)}${m.origen==="difusion"?" · difusión":m.origen==="core"?" · desde el Core":""}</span></div>`;
+}
+function adjHtml(tipo,a){
+  if(tipo==="audio") return `<audio controls src="${a.datos}"></audio>`;
+  if(tipo==="image") return `<img class="foto" src="${a.datos}" alt="foto">`;
+  if(tipo==="video") return `<video controls src="${a.datos}"></video>`;
+  if(tipo==="sticker") return `<img class="stk" src="${a.datos}" alt="sticker">`;
+  return `<a class="adj" href="${a.datos}" download="${esc(a.nombre||"documento")}">📄 Descargar ${esc(a.nombre||"documento")}</a>`;
+}
+async function verAdjunto(b){
+  b.disabled=true; const antes=b.textContent; b.textContent="Abriendo…";
+  try{
+    const r=await fn({accion:"media",wamid:b.dataset.w});
+    (ST.adj ||= {})[b.dataset.w]=r;
+    const d=document.createElement("div"); d.innerHTML=adjHtml(b.dataset.t,r);
+    const el=d.firstElementChild; b.replaceWith(el);
+    if(el.tagName==="AUDIO") el.play().catch(()=>{});
+  }catch(e){ b.textContent=antes; b.disabled=false; alert("No se pudo abrir: "+e.message); }
+}
+
 function pintarChat(){
   const el=document.getElementById("chat"); if(!el) return;
   if(!ST.sel){ el.innerHTML=`<div class="vacio">Elegí un chat</div>`; return; }
@@ -235,10 +272,11 @@ function pintarChat(){
   const espera=ST.pend.some(x=>x.telefono===ST.sel);
   el.innerHTML=`<div class="top"><div><b>${esc(c.nombre||telLindo(ST.sel))}</b><br><small>${esc(telLindo(ST.sel))}</small></div>
       ${espera?`<button class="btn sec" id="atendido">Ya lo atendí</button>`:""}</div>
-    <div class="msgs" id="msgs">${ST.msgs.filter(m=>m.tipo!=="reaction").map(m=>`<div class="b ${m.sentido}">${esc(m.texto||"["+(m.tipo||"mensaje")+"]")}<span class="h">${hora(m.ts)}${m.origen==="difusion"?" · difusión":m.origen==="core"?" · desde el Core":""}</span></div>`).join("")}</div>
+    <div class="msgs" id="msgs">${ST.msgs.filter(m=>m.tipo!=="reaction").map(burbuja).join("")}</div>
     ${abierta?`<div class="resp"><textarea id="txt" placeholder="Escribí la respuesta (también podés contestar desde el celular)"></textarea><button class="btn" id="env">Enviar</button></div>`
       :`<div class="aviso">Pasaron más de 24 h desde el último mensaje del cliente: WhatsApp solo deja escribirle con una plantilla (pestaña Difusión) o desde el celular si él vuelve a escribir.</div>`}`;
   const ms=document.getElementById("msgs"); ms.scrollTop=ms.scrollHeight;
+  ms.querySelectorAll("button.adj").forEach(b=>b.onclick=()=>verAdjunto(b));
   const at=document.getElementById("atendido");
   if(at) at.onclick=async()=>{ at.disabled=true;
     await EYG.supa().from("wspc_chat_estado").upsert({phone_id:ST.num.phone_id,telefono:ST.sel,atendido_hasta:new Date().toISOString(),actualizado:new Date().toISOString()},{onConflict:"phone_id,telefono"});
