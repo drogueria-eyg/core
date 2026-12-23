@@ -144,6 +144,22 @@
   .cot-msg textarea{flex:1;min-height:150px;border:1px solid var(--linea);border-radius:10px;padding:8px 10px;font-size:13px;resize:vertical;font-family:inherit}
   .cot-msg .acc{display:flex;flex-direction:column;gap:8px}
   .cot .aviso-int{font-size:12px;color:var(--amb)}
+  .cot .st{display:inline-block;font-weight:700;font-size:12px;padding:2px 8px;border-radius:999px;white-space:nowrap}
+  .cot .st.ok{background:#e6f6ec;color:#17733d} .cot .st.med{background:#fff3dc;color:#9a5b00} .cot .st.no{background:#fde8e8;color:#b42318}
+  .cot td.stk-c{white-space:nowrap;min-width:118px} .cot td.stk-c small{display:block;color:var(--gris);font-size:11.5px;margin-top:2px}
+  .cot tr.st-ok td:first-child{box-shadow:inset 4px 0 #2e9e5b} .cot tr.st-parcial td:first-child{box-shadow:inset 4px 0 #e0a100}
+  .cot tr.st-sin td:first-child,.cot tr.st-nocat td:first-child{box-shadow:inset 4px 0 #d64545} .cot tr.st-sin,.cot tr.st-nocat{background:#fffafa}
+  .cot .sug.stk{color:#1d5fa8} .cot .sug.stk a{color:#1d5fa8} .cot .sug.no{color:var(--err)}
+  .res-stk{border:1px solid var(--linea);border-radius:12px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 22px;align-items:flex-start}
+  .res-stk.hayfalta{border-color:#f1b4b4;background:#fffafa} .res-stk.todo{border-color:#b7e2c6;background:#f6fcf8}
+  .res-num{display:flex;flex-direction:column;gap:6px}
+  .res-num .st{font-size:13px;padding:4px 12px}
+  .res-lista{flex:1;min-width:260px;font-size:13px} .res-lista ul{margin:4px 0 8px 18px;padding:0} .res-lista li{margin:2px 0} .res-lista small{color:var(--gris)}
+  .res-fuente{flex-basis:100%;font-size:11.5px;color:var(--gris)} .res-fuente a{color:var(--ipam)}
+  .res-lista .alt{font-size:12px;color:#1d5fa8} .res-lista .alt a{color:#1d5fa8;font-weight:600}
+  .res-acc{display:flex;gap:8px;flex-wrap:wrap}
+
+
   .b .cotiz{margin-top:4px;font-size:12px}
   .b .cotiz a{color:var(--ipam);font-weight:600;text-decoration:none}
   .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--okc);color:#fff;padding:10px 18px;border-radius:10px;font-weight:600;z-index:700;box-shadow:0 6px 20px rgba(0,0,0,.18)}
@@ -529,7 +545,7 @@ function zoom(u){ const d = document.createElement("div"); d.className = "zoom";
    equivalentes. Precio al afiliado = PVP − descuento (40% por defecto, se
    edita en general o por renglón). Costo y margen son INTERNOS: no van en
    el mensaje. Sólo Administración y Dirección. */
-const COT = {abierto: false, desc: 40, verMargen: true, estimar: "", items: [], paciente: "", msgEditado: false, leyendo: false};
+const COT = {abierto: false, desc: 40, verMargen: true, estimar: "", items: [], paciente: "", msgEditado: false, leyendo: false, stk: {}, stkFuente: null, stkHora: null};
 const plata = n => "$" + (Number(n) || 0).toLocaleString("es-AR", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const nombreCorto = f => String(f.nombre || "").split(" - ").slice(0, 2).join(" ").replace(/\s+/g, " ").trim();
 function cotizar(ev, idMsg){
@@ -570,6 +586,7 @@ async function leerPedido(){
     COT.msgEditado = false;
   } catch (e) { toast(e.message, true); }
   COT.leyendo = false; pintarCot();
+  if (COT.items.length) cargarStock();
 }
 /* Lectura sin IA: un medicamento por renglón, con su concentración, "x60" y "2 x día". */
 function leerSinIA(texto){
@@ -600,10 +617,158 @@ function cajasPara(f, porDia){
   if (!u) return 1;
   return Math.max(1, Math.ceil((Number(porDia) || 1) * 30 / u));
 }
+/* ---------- stock ----------
+   Disponible = lo que hay en el depósito (Odoo, en el momento) menos lo ya
+   comprometido a pedidos confirmados sin entregar de los últimos 10 días
+   (misma regla que Cargar venta). Si Odoo no responde, se usa el stock del
+   catálogo y se avisa que puede no estar al día. */
+const DIAS_COMPROMISO = 10;
+const entero = n => Math.max(0, Math.floor(Number(n) || 0));
+function dispF(f){
+  if (!f) return null;
+  const s = f.tmpl != null ? COT.stk[f.tmpl] : null;
+  if (s) return s.disp;
+  return COT.stkFuente ? Number(f.stock) || 0 : null;   // null = todavía cargando
+}
+function compF(f){ const s = f && f.tmpl != null ? COT.stk[f.tmpl] : null; return s ? s.comp : 0; }
+async function cargarStock(){
+  const tm = new Set();
+  COT.items.forEach(it => [...it.cands, ...it.alts, ...(it.encontrados || [])].forEach(f => { if (f.tmpl != null && !(f.tmpl in COT.stk)) tm.add(Number(f.tmpl)); }));
+  const nuevos = [...tm];
+  if (nuevos.length) {
+    try {
+      const prods = await EYG.rpc("product.product", "search_read", [[["product_tmpl_id", "in", nuevos]]], {fields: ["product_tmpl_id", "qty_available"]});
+      const corte = new Date(Date.now() - DIAS_COMPROMISO * 864e5).toISOString().slice(0, 10);
+      const g = await EYG.rpc("sale.order.line", "read_group",
+        [[["product_id.product_tmpl_id", "in", nuevos], ["order_id.state", "=", "sale"], ["order_id.delivery_status", "in", ["pending", "partial"]], ["order_id.date_order", ">=", corte]],
+         ["product_uom_qty:sum", "qty_delivered:sum"], ["product_id"]], {lazy: false});
+      if (!Array.isArray(prods)) throw new Error("sin respuesta de Odoo");
+      const tDe = {};
+      nuevos.forEach(t => { COT.stk[t] = {fis: 0, comp: 0, disp: 0}; });
+      for (const p of prods) { const t = p.product_tmpl_id[0]; tDe[p.id] = t; if (COT.stk[t]) COT.stk[t].fis += Number(p.qty_available) || 0; }
+      for (const r of (Array.isArray(g) ? g : [])) { const t = r.product_id && tDe[r.product_id[0]]; const c = (r.product_uom_qty || 0) - (r.qty_delivered || 0); if (t && c > 0) COT.stk[t].comp += c; }
+      nuevos.forEach(t => { const s = COT.stk[t]; s.disp = Math.round((s.fis - s.comp) * 100) / 100; });
+      if (COT.stkFuente !== "catalogo") COT.stkFuente = "vivo";
+      COT.stkHora = new Date();
+    } catch (e) {
+      COT.stkFuente = "catalogo";
+      toast("No pude leer el stock de Odoo: uso el del catálogo, que puede no estar al día.", true);
+    }
+  } else if (!COT.stkFuente) COT.stkFuente = "vivo";
+  autoStock();
+  pintarCot();
+}
+/* Si lo elegido no alcanza y otra presentación de LO QUE PIDIÓ (misma marca y
+   dosis) sí está en stock, se elige esa. Las de otra marca sólo se sugieren. */
+function autoStock(){
+  COT.items.forEach(it => {
+    if (!it.sel || it.quitado || it.tocado) return;
+    const d = dispF(it.sel);
+    if (d == null || d >= (Number(it.cajas) || 0)) return;
+    const otra = it.cands.find(f => f.id !== it.sel.id && f.conc === it.sel.conc && Number(f.pvp) > 0 && (dispF(f) || 0) >= cajasPara(f, it.por_dia));
+    if (otra) { const ant = it.sel; elegirSilencio(it, otra); it.autoStock = nombreCorto(ant); }
+  });
+}
+function elegirSilencio(it, f){
+  it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
+  it.buscando = false; it.encontrados = null; it.quitado = false;
+}
+function estadoStock(it){
+  if (it.quitado) return {k: "quitado"};
+  if (!it.sel) return {k: "nocat"};
+  const d = dispF(it.sel);
+  if (d == null) return {k: "carga"};
+  const n = Number(it.cajas) || 0, h = entero(d);
+  if (h >= n) return {k: "ok", hay: h, n};
+  if (h > 0) return {k: "parcial", hay: h, n, falta: n - h};
+  return {k: "sin", hay: 0, n, falta: n};
+}
+function htmlStock(it){
+  const e = estadoStock(it), cmp = it.sel ? compF(it.sel) : 0;
+  const lock = cmp > 0 ? `<small title="Ya vendidas a pedidos confirmados que todavía no se entregaron">🔒 ${entero(cmp)} ya vendidas</small>` : "";
+  switch (e.k) {
+    case "ok": return `<span class="st ok">✅ Hay</span><small>${e.hay} disponible${e.hay == 1 ? "" : "s"}</small>${lock}`;
+    case "parcial": return `<span class="st med">⚠️ Faltan ${e.falta}</span><small>hay ${e.hay} de ${e.n}</small>${lock}`;
+    case "sin": return `<span class="st no">❌ Conseguir</span><small>sin stock</small>${lock}`;
+    case "nocat": return `<span class="st no">❓ Conseguir</span><small>no está en el catálogo</small>`;
+    case "carga": return `<small>buscando stock…</small>`;
+    default: return "";
+  }
+}
+function etqStock(f){
+  const d = dispF(f);
+  if (d == null) return "";
+  const h = entero(d);
+  return h > 0 ? ` · ✅ ${h} en stock` : " · ❌ sin stock";
+}
+/* Sugerencia: primero una alternativa CON stock si lo elegido no alcanza;
+   si alcanza, la alternativa más barata (y con stock) en el mes. */
+function sugDe(i){
+  const it = COT.items[i];
+  if (!it.sel || it.quitado) return "";
+  const e = estadoStock(it);
+  const mes = f => cajasPara(f, it.por_dia) * Number(f.pvp);
+  const cj = f => { const n = cajasPara(f, it.por_dia); return n + (n == 1 ? " caja" : " cajas"); };
+  const link = f => `<a href="#" onclick="event.preventDefault();elegirId(${i},${f.id})">${esc(nombreCorto(f))}</a>`;
+  let t = it.autoStock ? `<div class="sug">🔄 Elegí esta presentación porque hay stock (pidió ${esc(it.autoStock)}).</div>` : "";
+  const otras = [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0);
+  if (e.k === "sin" || e.k === "parcial") {
+    const f = altEnStock(it);
+    if (f) {
+      const dif = mes(f) - (Number(it.cajas) || 0) * it.pvp;
+      return t + `<div class="sug stk">📦 En stock: ${link(f)} · ${cj(f)} · hay ${entero(dispF(f))}${Math.abs(dif) >= 1 ? ` · ${dif < 0 ? "−" : "+"}${plata(Math.abs(dif))} PVP en el mes` : ""}</div>`;
+    }
+    return t + `<div class="sug no">Ninguna alternativa tiene stock suficiente: hay que conseguirlo.</div>`;
+  }
+  const actual = (Number(it.cajas) || 0) * it.pvp;
+  const barata = actual > 0 && otras.filter(a => mes(a) < actual && entero(dispF(a)) >= cajasPara(a, it.por_dia)).sort((a, b) => mes(a) - mes(b))[0];
+  if (barata) t += `<div class="sug">💡 Más barata y con stock: ${link(barata)} · ${cj(barata)} ${plata(mes(barata))} PVP (−${Math.round((1 - mes(barata) / actual) * 100)}% en el mes)</div>`;
+  return t;
+}
+/* La alternativa (misma droga y dosis) más barata en el mes que SÍ alcanza con el stock. */
+function altEnStock(it){
+  if (!it.sel) return null;
+  const mes = f => cajasPara(f, it.por_dia) * Number(f.pvp);
+  return [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && entero(dispF(f)) >= cajasPara(f, it.por_dia))
+    .sort((a, b) => mes(a) - mes(b))[0] || null;
+}
+function listaConseguir(){
+  const r = [];
+  COT.items.forEach((it, i) => {
+    const e = estadoStock(it);
+    if (e.k === "sin" || e.k === "parcial") r.push({i, txt: nombreCorto(it.sel), cajas: e.falta, nota: e.k === "parcial" ? `(hay ${e.hay}, pide ${e.n})` : "", alt: altEnStock(it)});
+    else if (e.k === "nocat") r.push({i, txt: it.linea, cajas: null, nota: "(no está en el catálogo)", alt: null});
+  });
+  return r;
+}
+function usarAltStock(){
+  let n = 0;
+  COT.items.forEach(it => { const e = estadoStock(it); if (e.k !== "sin" && e.k !== "parcial") return; const f = altEnStock(it); if (f) { elegirSilencio(it, f); it.tocado = true; it.autoStock = null; n++; } });
+  COT.msgEditado = false; pintarCot();
+  toast(n ? `Cambié ${n} producto${n == 1 ? "" : "s"} por su alternativa en stock` : "No hay alternativas en stock para cambiar");
+}
+function resumenStock(){
+  const c = {ok: 0, parcial: 0, sin: 0, nocat: 0, carga: 0};
+  COT.items.forEach(it => { const k = estadoStock(it).k; if (k in c) c[k]++; });
+  if (c.carga) return `<div class="res-stk"><b>📦 Buscando el stock en Odoo…</b></div>`;
+  const lista = listaConseguir();
+  const fuente = COT.stkFuente === "vivo"
+    ? `Stock disponible en Odoo a las ${COT.stkHora ? COT.stkHora.toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit"}) : "—"} (ya descuenta lo vendido que falta entregar). <a href="#" onclick="event.preventDefault();COT.stk={};COT.stkFuente=null;pintarCot();cargarStock()">Actualizar</a>`
+    : "⚠️ Stock del catálogo: Odoo no respondió y puede no estar al día.";
+  return `<div class="res-stk ${lista.length ? "hayfalta" : "todo"}">
+    <div class="res-num"><span class="st ok">✅ ${c.ok} en stock</span>${c.parcial ? `<span class="st med">⚠️ ${c.parcial} alcanza${c.parcial == 1 ? "" : "n"} a medias</span>` : ""}${c.sin + c.nocat ? `<span class="st no">❌ ${c.sin + c.nocat} para conseguir</span>` : ""}</div>
+    ${lista.length ? `<div class="res-lista"><b>Para conseguir:</b><ul>${lista.map(x => `<li>${esc(x.txt)}${x.cajas ? ` — <b>${x.cajas} ${x.cajas == 1 ? "caja" : "cajas"}</b>` : ""} <small>${esc(x.nota)}</small>${x.alt ? ` <span class="alt">· o en stock: <a href="#" onclick="event.preventDefault();elegirId(${x.i},${x.alt.id})">${esc(nombreCorto(x.alt))}</a></span>` : ""}</li>`).join("")}</ul>
+      <div class="res-acc"><button class="btn" type="button" onclick="copiarConseguir()">Copiar lista</button>${lista.some(x => x.alt) ? `<button class="btn" type="button" onclick="usarAltStock()">🔄 Cambiar a las alternativas en stock (${lista.filter(x => x.alt).length})</button>` : ""}</div></div>` : `<div class="res-lista"><b>Tenemos todo en stock.</b></div>`}
+    <div class="res-fuente">${fuente}</div></div>`;
+}
+async function copiarConseguir(){
+  const t = "Para conseguir" + (COT.paciente ? " (" + COT.paciente + ")" : "") + ":\n" + listaConseguir().map(x => `• ${x.txt}${x.cajas ? " — " + x.cajas + (x.cajas == 1 ? " caja" : " cajas") : ""} ${x.nota}`.trim()).join("\n");
+  try { await navigator.clipboard.writeText(t); toast("Lista copiada"); } catch (e) { toast("No se pudo copiar", true); }
+}
 function elegir(i, f){
   const it = COT.items[i];
   it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
-  it.buscando = false; it.encontrados = null; it.quitado = false;
+  it.buscando = false; it.encontrados = null; it.quitado = false; it.tocado = true; it.autoStock = null;
   pintarCot();
 }
 function costoDe(it){
@@ -639,19 +804,14 @@ function pintarCot(){
   const M = COT.verMargen;
   const filas = COT.items.map((it, i) => {
     const opc = (lista, tit) => lista.length ? `<optgroup label="${tit}">${lista.slice(0, 12).map(f =>
-      `<option value="${f.id}" ${it.sel && it.sel.id === f.id ? "selected" : ""}>${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${f.stock > 0 ? " · stock " + f.stock : ""}</option>`).join("")}</optgroup>` : "";
+      `<option value="${f.id}" ${it.sel && it.sel.id === f.id ? "selected" : ""}>${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${etqStock(f)}</option>`).join("")}</optgroup>` : "";
     const sel = `<select onchange="cambiarSel(${i}, this.value)">${it.sel ? "" : '<option value="">— No se encontró —</option>'}${opc(it.cands, "Lo que pidió")}${opc(it.alts, "Alternativas (misma droga y dosis)")}<option value="buscar">🔎 Buscar otro…</option><option value="quitar">✕ No cotizar este</option></select>`;
-    // La alternativa más barata que la elegida
-    let sug = "";
-    const mes = f => cajasPara(f, it.por_dia) * Number(f.pvp);
-    const actual = (Number(it.cajas) || 0) * it.pvp;
-    const barata = it.sel && actual > 0 && it.alts.filter(a => a.pvp > 0 && mes(a) < actual).sort((a, b) => mes(a) - mes(b))[0];
-    if (barata) { const cj = cajasPara(barata, it.por_dia);
-      sug = `<div class="sug">💡 Alternativa: <a href="#" onclick="event.preventDefault();elegirId(${i},${barata.id})">${esc(nombreCorto(barata))}</a> · ${cj} ${cj == 1 ? "caja" : "cajas"} ${plata(mes(barata))} PVP (−${Math.round((1 - mes(barata) / actual) * 100)}% en el mes)${barata.stock > 0 ? " · con stock" : ""}</div>`; }
-    const bus = it.buscando ? `<div class="bus"><input id="bus-${i}" placeholder="Nombre o droga" onkeydown="if(event.key==='Enter')buscarOtro(${i})"><button class="btn" type="button" onclick="buscarOtro(${i})">Buscar</button></div>${it.encontrados ? `<div class="res">${it.encontrados.length ? it.encontrados.map((f, k) => `<div onclick="elegirEncontrado(${i},${k})">${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${f.stock > 0 ? " · stock " + f.stock : ""}</div>`).join("") : "<div>No hay nada con eso.</div>"}</div>` : ""}` : "";
-    const falta = !it.sel && !it.quitado ? `<div class="falta">No está en el catálogo: buscalo con "Buscar otro".</div>` : "";
-    if (it.quitado) return `<tr style="opacity:.5"><td class="ped">${esc(it.linea)}</td><td colspan="${M ? 8 : 5}">No se cotiza · <a href="#" onclick="event.preventDefault();COT.items[${i}].quitado=false;pintarCot()">volver a incluir</a></td></tr>`;
+    const sug = `<div data-c="sug"></div>`;
+    const bus = it.buscando ? `<div class="bus"><input id="bus-${i}" placeholder="Nombre o droga" onkeydown="if(event.key==='Enter')buscarOtro(${i})"><button class="btn" type="button" onclick="buscarOtro(${i})">Buscar</button></div>${it.encontrados ? `<div class="res">${it.encontrados.length ? it.encontrados.map((f, k) => `<div onclick="elegirEncontrado(${i},${k})">${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${etqStock(f)}</div>`).join("") : "<div>No hay nada con eso.</div>"}</div>` : ""}` : "";
+    const falta = !it.sel && !it.quitado ? `<div class="falta">No está en el catálogo: buscalo con "Buscar otro" o queda para conseguir.</div>` : "";
+    if (it.quitado) return `<tr style="opacity:.5"><td class="ped">${esc(it.linea)}</td><td colspan="${M ? 9 : 6}">No se cotiza · <a href="#" onclick="event.preventDefault();COT.items[${i}].quitado=false;pintarCot()">volver a incluir</a></td></tr>`;
     return `<tr data-i="${i}"><td class="ped">${esc(it.linea)}</td><td>${sel}${sug}${falta}${bus}</td>
+      <td class="stk-c" data-c="stock"></td>
       <td class="n"><input type="number" min="0" step="1" value="${it.cajas}" style="width:56px" oninput="campo(${i},'cajas',this.value)"></td>
       <td class="n"><input type="number" min="0" step="0.01" value="${it.pvp || ""}" style="width:88px" oninput="campo(${i},'pvp',this.value)"></td>
       <td class="n"><input type="number" min="0" max="100" step="0.5" value="${it.desc}" style="width:58px" oninput="campo(${i},'desc',this.value)"></td>
@@ -670,10 +830,10 @@ function pintarCot(){
           ${M ? `<label title="Para los productos que en Odoo no tienen costo">Sin costo: estimar al <input type="number" min="0" max="100" step="1" value="${esc(COT.estimar)}" placeholder="—" oninput="COT.estimar=this.value;recalcular()"> % del PVP</label>` : ""}
           <button class="btn prim" type="button" onclick="leerPedido()" ${COT.leyendo ? "disabled" : ""}>${COT.leyendo ? "Leyendo el pedido…" : (COT.items.length ? "Volver a leer" : "Cotizar")}</button>
         </div></div>
-      ${COT.items.length ? `<div class="cot-tabla"><table><thead><tr><th>Pidió</th><th>Producto</th><th class="n">Cajas</th><th class="n">PVP u.</th><th class="n">Desc. %</th><th class="n">Precio afiliado</th>
+      ${COT.items.length ? `<div id="cot-res"></div><div class="cot-tabla"><table><thead><tr><th>Pidió</th><th>Producto</th><th>Stock</th><th class="n">Cajas</th><th class="n">PVP u.</th><th class="n">Desc. %</th><th class="n">Precio afiliado</th>
         ${M ? '<th class="n int">Costo u.</th><th class="n int">Costo total</th><th class="n int">Margen</th>' : ""}</tr></thead>
         <tbody>${filas}</tbody>
-        <tfoot><tr><td colspan="5">Total</td><td class="n" id="t-precio"></td>${M ? '<td class="int"></td><td class="n int" id="t-costo"></td><td class="n int" id="t-margen"></td>' : ""}</tr></tfoot></table></div>
+        <tfoot><tr><td colspan="6">Total</td><td class="n" id="t-precio"></td>${M ? '<td class="int"></td><td class="n int" id="t-costo"></td><td class="n int" id="t-margen"></td>' : ""}</tr></tfoot></table></div>
         ${M ? '<div class="aviso-int">Costo = costo de Odoo por caja. Margen = precio al afiliado − costo, sin considerar impuestos. No va en el mensaje.</div>' : ""}
         <div class="cot-msg"><textarea id="cot-msg" oninput="COT.msgEditado=true"></textarea>
           <div class="acc"><button class="btn prim" type="button" onclick="pasarRespuesta()">Pasar a la respuesta</button>
@@ -689,6 +849,9 @@ function recalcular(){
     const tr = document.querySelector(`#cot tr[data-i="${i}"]`);
     if (!tr) return;
     const c = cuenta(it);
+    tr.className = "st-" + estadoStock(it).k;
+    const st = tr.querySelector('[data-c="stock"]'); if (st) st.innerHTML = htmlStock(it);
+    const sg = tr.querySelector('[data-c="sug"]'); if (sg) sg.innerHTML = sugDe(i);
     if (it.sel) { tp += c.precio; if (c.margen === null) sinCosto = true; else { tc += c.costo; tm += c.margen; tpc += c.precio; } }
     tr.querySelector('[data-c="precio"]').textContent = it.sel ? plata(c.precio) : "—";
     const co = tr.querySelector('[data-c="costo"]'), ma = tr.querySelector('[data-c="margen"]');
@@ -696,6 +859,7 @@ function recalcular(){
     if (ma) { ma.innerHTML = c.margen === null ? "—" : `<span class="${c.margen < 0 ? "mneg" : "mpos"}">${plata(c.margen)}<br>${c.precio ? Math.round(c.margen / c.precio * 100) : 0}%</span>`; }
   });
   const e = id => document.getElementById(id);
+  if (e("cot-res")) e("cot-res").innerHTML = resumenStock();
   if (e("t-precio")) e("t-precio").textContent = plata(tp);
   if (e("t-costo")) e("t-costo").textContent = plata(tc) + (sinCosto ? " *" : "");
   if (e("t-margen")) e("t-margen").innerHTML = `<span class="${tm < 0 ? "mneg" : "mpos"}">${plata(tm)}${tpc ? " · " + Math.round(tm / tpc * 100) + "%" : ""}</span>${sinCosto ? '<br><span style="font-weight:400;font-size:11px">* sólo los renglones con costo</span>' : ""}`;
@@ -705,7 +869,7 @@ function recalcular(){
 function campo(i, k, v){ const it = COT.items[i]; it[k] = Number(v) || 0; if (k === "desc") it.descManual = true; recalcular(); }
 function descGeneral(v){
   COT.desc = Number(v) || 0;
-  COT.items.forEach((it, i) => { if (!it.descManual) { it.desc = COT.desc; const inp = document.querySelector(`#cot tr[data-i="${i}"] td:nth-child(5) input`); if (inp) inp.value = it.desc; } });
+  COT.items.forEach((it, i) => { if (!it.descManual) { it.desc = COT.desc; const inp = document.querySelector(`#cot tr[data-i="${i}"] td:nth-child(6) input`); if (inp) inp.value = it.desc; } });
   recalcular();
 }
 function cambiarSel(i, v){
@@ -721,7 +885,11 @@ function elegirId(i, id){
 }
 async function buscarOtro(i){
   const q = (document.getElementById("bus-" + i) || {}).value || "";
-  try { COT.items[i].encontrados = await rpc("medicyn_cot_buscar_texto", {p_q: q}); pintarCot(); const b = document.getElementById("bus-" + i); if (b) b.value = q; }
+  try {
+    COT.items[i].encontrados = await rpc("medicyn_cot_buscar_texto", {p_q: q}); pintarCot();
+    const b = document.getElementById("bus-" + i); if (b) b.value = q;
+    await cargarStock(); const b2 = document.getElementById("bus-" + i); if (b2) b2.value = q;
+  }
   catch (e) { toast(e.message, true); }
 }
 function elegirEncontrado(i, k){ const f = COT.items[i].encontrados[k]; if (f) elegir(i, f); }

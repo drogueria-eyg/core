@@ -26,7 +26,8 @@ drop function if exists public.medicyn__cot_ficha(int);
 create or replace function public.medicyn__cot_ficha(p_id bigint)
 returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
-    'id', c.id, 'nombre', c.nombre, 'droga', c.droga, 'lab', c.lab,
+    'id', c.id, 'tmpl', c.tmpl, 'nombre', c.nombre,
+ 'droga', c.droga, 'lab', c.lab,
     'marca', btrim(split_part(c.nombre, ' - ', 1)),
     'conc', medicyn_conc_ab(split_part(c.nombre, ' - ', 2)),
     'unidades', medicyn_unidades_nombre(c.nombre),
