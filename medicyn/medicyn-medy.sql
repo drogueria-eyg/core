@@ -122,7 +122,7 @@ create or replace function public.medicyn_medy_encender(p_activo boolean)
 returns jsonb language plpgsql security definer set search_path = public as $$
 begin
   if not public.medicyn__medy_staff() then raise exception 'Sólo Administración o Dirección puede encender o apagar a Medy'; end if;
-  update public.medicyn_wsp_config set activo = p_activo, actualizado_en = now();
+  update public.medicyn_wsp_config set activo = p_activo, actualizado_en = now() where true;  -- Supabase exige WHERE
   insert into public.medicyn_wsp_traza (evento, detalle)
   values (case when p_activo then 'medy_encendido' else 'medy_apagado' end,
           jsonb_build_object('por', public.medicyn__usuario()));
