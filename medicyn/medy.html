@@ -860,8 +860,14 @@ async function cargarStock(){
    dosis) sí está en stock, se elige esa. Las de otra marca sólo se sugieren. */
 /* Misma dosis (no ofrecer 75 mg por 25 mg) y sin pasarse mucho de lo que pidió (no cambiar x30 por x100 solo). */
 const mismaDosis = (it, f) => !it.sel || !it.sel.conc || !f.conc || f.conc === it.sel.conc;
+/* Cajas de f para cubrir lo mismo que lo pedido: si escribió cuántas cajas, las mismas unidades; si no, según la dosis. */
+function cajasDe(it, f){
+  const u0 = Number(it.sel && it.sel.unidades), u1 = Number(f && f.unidades);
+  if (it.envases && u0 > 0 && u1 > 0) return Math.max(1, Math.ceil((Number(it.cajas) || 1) * u0 / u1));
+  return cajasPara(f, it.por_dia);
+}
 function noSobra(it, f){
-  const u0 = (Number(it.cajas) || 1) * Number(it.sel && it.sel.unidades), u1 = cajasPara(f, it.por_dia) * Number(f.unidades);
+  const u0 = (Number(it.cajas) || 1) * Number(it.sel && it.sel.unidades), u1 = cajasDe(it, f) * Number(f.unidades);
   return !(u0 > 0 && u1 > 0) || u1 <= u0 * 1.5;
 }
 function autoStock(){
@@ -869,12 +875,12 @@ function autoStock(){
     if (!it.sel || it.quitado || it.tocado) return;
     const d = dispF(it.sel);
     if (d == null || d >= (Number(it.cajas) || 0)) return;
-    const otra = it.cands.find(f => f.id !== it.sel.id && f.conc === it.sel.conc && noSobra(it, f) && Number(f.pvp) > 0 && (dispF(f) || 0) >= cajasPara(f, it.por_dia));
+    const otra = it.cands.find(f => f.id !== it.sel.id && f.conc === it.sel.conc && noSobra(it, f) && Number(f.pvp) > 0 && (dispF(f) || 0) >= cajasDe(it, f));
     if (otra) { const ant = it.sel; elegirSilencio(it, otra); it.autoStock = nombreCorto(ant); }
   });
 }
 function elegirSilencio(it, f){
-  it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
+  const n = cajasDe(it, f); it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = n;
   it.buscando = false; it.encontrados = null; it.quitado = false;
   descSegunCob(it);
 }
@@ -920,8 +926,8 @@ function sugDe(i){
   const it = COT.items[i];
   if (!it.sel || it.quitado) return "";
   const e = estadoStock(it);
-  const mes = f => cajasPara(f, it.por_dia) * Number(f.pvp);
-  const cj = f => { const n = cajasPara(f, it.por_dia); return n + (n == 1 ? " caja" : " cajas"); };
+  const mes = f => cajasDe(it, f) * Number(f.pvp);
+  const cj = f => { const n = cajasDe(it, f); return n + (n == 1 ? " caja" : " cajas"); };
   const link = f => `<a href="#" onclick="event.preventDefault();elegirId(${i},${f.id})">${esc(nombreCorto(f))}</a>`;
   let t = it.autoStock ? `<div class="sug">🔄 Elegí esta presentación porque hay stock (pidió ${esc(it.autoStock)}).</div>` : "";
   const otras = [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f));
@@ -934,15 +940,15 @@ function sugDe(i){
     return t + `<div class="sug no">Ninguna alternativa tiene stock suficiente: hay que conseguirlo.</div>`;
   }
   const actual = (Number(it.cajas) || 0) * it.pvp;
-  const barata = actual > 0 && otras.filter(a => mes(a) < actual && entero(dispF(a)) >= cajasPara(a, it.por_dia)).sort((a, b) => mes(a) - mes(b))[0];
+  const barata = actual > 0 && otras.filter(a => mes(a) < actual && entero(dispF(a)) >= cajasDe(it, a)).sort((a, b) => mes(a) - mes(b))[0];
   if (barata) t += `<div class="sug">💡 Más barata y con stock: ${link(barata)} · ${cj(barata)} ${plata(mes(barata))} PVP (−${Math.round((1 - mes(barata) / actual) * 100)}% en el mes)</div>`;
   return t;
 }
 /* La alternativa (misma droga y dosis) más barata en el mes que SÍ alcanza con el stock. */
 function altEnStock(it){
   if (!it.sel) return null;
-  const mes = f => cajasPara(f, it.por_dia) * Number(f.pvp);
-  return [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f) && entero(dispF(f)) >= cajasPara(f, it.por_dia))
+  const mes = f => cajasDe(it, f) * Number(f.pvp);
+  return [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && Number(f.pvp) > 0 && mismaDosis(it, f) && entero(dispF(f)) >= cajasDe(it, f))
 
     .sort((a, b) => mes(a) - mes(b))[0] || null;
 }
@@ -986,7 +992,7 @@ async function guardarPedido(){
   const items = vivos.map(it => it.sel ? Object.assign(ficha1(it.sel), {linea: it.linea, cajas: Number(it.cajas) || 1,
       // variantes exactas: misma dosis y misma cantidad por caja (o la que dé lo mismo en el mes)
       alts: [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && f.tmpl != null && mismaDosis(it, f) && noSobra(it, f)).slice(0, 8)
-        .map(f => Object.assign(ficha1(f), {cajas: cajasPara(f, it.por_dia) || Number(it.cajas) || 1}))})
+        .map(f => Object.assign(ficha1(f), {cajas: cajasDe(it, f) || Number(it.cajas) || 1}))})
     : {linea: it.linea, nombre: null, cajas: Number(it.cajas) || 1, alts: []});
   try {
     await rpc("medicyn_cot_pedido_guardar", {p_tel: COT.tel || "", p_nro: COT.afil ? COT.afil.nro : "", p_afiliado: COT.afil ? COT.afil.nombre : (COT.paciente || ""),
@@ -1099,7 +1105,7 @@ async function copiarConseguir(){
 }
 function elegir(i, f){
   const it = COT.items[i];
-  it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
+  const n = cajasDe(it, f); it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = n;
   it.buscando = false; it.encontrados = null; it.quitado = false; it.tocado = true; it.autoStock = null;
   descSegunCob(it);
   pintarCot();
