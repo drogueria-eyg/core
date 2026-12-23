@@ -4,7 +4,7 @@
    assets/core.js (EYG) y medycin.css.
 
    MEDYCIN.encabezado(perfil, activa) → HTML del encabezado.
-     activa: "tablero" | "afiliados" | "medy" | "cronicos" | "portal".
+     activa: "tablero" | "afiliados" | "medy" | "cronicos" | "compras" | "portal".
      También empieza a registrar el uso (medicyn_actividad_registrar): un "ingreso"
      cuando alguien vuelve después de 30 minutos sin usar el módulo, la pantalla
      que abre y, cada minuto mientras la tiene a la vista, que sigue conectado.
@@ -21,7 +21,9 @@ window.MEDYCIN = (function(){
     {k: "afiliados", t: "Afiliados", href: "afiliados.html", roles: ["admin", "direccion", "medycin"]},
     {k: "medy", t: "Asistente Medy", href: "medy.html", roles: ["admin", "direccion", "medycin"]},
     {k: "cronicos", t: "Crónicos · Anexo II C", href: "index.html", roles: ["admin", "direccion"]},
+    {k: "compras", t: "Compras", href: "compras.html", roles: ["admin", "direccion"]},
     {k: "portal", t: "Portal del afiliado", href: "portal.html", roles: ["admin", "direccion"]},
+
   ];
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const staff = p => !!p && (p.rol === "admin" || p.rol === "direccion");

@@ -194,7 +194,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="../assets/core.js?v=139"></script>
-<script src="medycin.js?v=3"></script>
+<script src="medycin.js?v=4"></script>
 <script>
 const ROLES_OK = ["admin", "direccion", "medycin"];
 const CADA = 10;   // segundos entre actualizaciones
@@ -352,7 +352,7 @@ function pintar(alFondo){
 
   app.innerHTML = `
     <div class="cab"><div><h1>Asistente Medy</h1><div class="sub">WhatsApp ${esc(telefono("5493415033943"))} · todas las charlas, se actualiza sola</div></div>
-      <span class="esp"></span>${d.staff ? `<button class="btn" type="button" onclick="paraComprar()" title="Pedidos guardados: lista de compra conjunta y pedidos completos para avisar">🛒 Para comprar</button>` : ""}${est}</div>
+      <span class="esp"></span>${d.staff ? `<a class="btn" href="compras.html" title="Pedidos guardados: qué comprar, a Dnm o a Generia, y qué ya está en stock">🛒 Compras</a>` : ""}${est}</div>
     ${S.error ? `<div class="error">No se pudo actualizar: ${esc(S.error)}</div>` : ""}
     <div class="bandeja ${S.tel ? "abierta" : ""}">
       <div class="lista">
@@ -859,7 +859,9 @@ async function cargarStock(){
 /* Si lo elegido no alcanza y otra presentación de LO QUE PIDIÓ (misma marca y
    dosis) sí está en stock, se elige esa. Las de otra marca sólo se sugieren. */
 /* Misma dosis (no ofrecer 75 mg por 25 mg) y sin pasarse mucho de lo que pidió (no cambiar x30 por x100 solo). */
-const mismaDosis = (it, f) => !it.sel || !it.sel.conc || !f.conc || f.conc === it.sel.conc;
+// Exacto: misma concentración y misma presentación (unidades por caja). La marca puede cambiar.
+const mismaDosis = (it, f) => !it.sel || ((!it.sel.conc || !f.conc || f.conc === it.sel.conc) && (!it.sel.unidades || !f.unidades || Number(f.unidades) === Number(it.sel.unidades)));
+
 /* Cajas de f para cubrir lo mismo que lo pedido: si escribió cuántas cajas, las mismas unidades; si no, según la dosis. */
 function cajasDe(it, f){
   const u0 = Number(it.sel && it.sel.unidades), u1 = Number(f && f.unidades);
@@ -986,18 +988,24 @@ function resumenStock(){
    y forma) si hay; si no, lo que falta de todos los pedidos va a UNA lista de
    compra; al afiliado se le avisa recién cuando su pedido está completo. */
 const ficha1 = f => ({id: f.id, tmpl: f.tmpl, nombre: nombreCorto(f), conc: f.conc || "", unidades: Number(f.unidades) || null});
+/* El pedido se arma DESDE LA AUTORIZACIÓN (medicyn_cot_pedido_armar): presentación exacta a lo autorizado
+   (droga, concentración, forma y unidades por caja); la marca la elegimos nosotros. Lo que pidió y no está
+   autorizado queda anotado y no se compra. */
 async function guardarPedido(){
+  if (!COT.afil) { toast("Primero tiene que quedar identificado el afiliado (arriba de la tabla)", true); return; }
   const vivos = COT.items.filter(it => !it.quitado);
   if (!vivos.length) { toast("No hay renglones para guardar", true); return; }
-  const items = vivos.map(it => it.sel ? Object.assign(ficha1(it.sel), {linea: it.linea, cajas: Number(it.cajas) || 1,
-      // variantes exactas: misma dosis y misma cantidad por caja (o la que dé lo mismo en el mes)
-      alts: [...it.cands, ...it.alts].filter(f => f.id !== it.sel.id && f.tmpl != null && mismaDosis(it, f) && noSobra(it, f)).slice(0, 8)
-        .map(f => Object.assign(ficha1(f), {cajas: cajasDe(it, f) || Number(it.cajas) || 1}))})
-    : {linea: it.linea, nombre: null, cajas: Number(it.cajas) || 1, alts: []});
+  const claves = [], cajas = {}, extra = [];
+  vivos.forEach(it => {
+    const c = it.sel && cobDe(it.sel);
+    if (c && c.clave) { if (!claves.includes(c.clave)) claves.push(c.clave); if (it.envases) cajas[c.clave] = Number(it.envases); }
+    else extra.push({texto: it.linea, nota: "no está en su autorización"});
+  });
+  if (!claves.length) { toast("Ningún renglón está en su autorización: no hay nada para pedir", true); return; }
   try {
-    await rpc("medicyn_cot_pedido_guardar", {p_tel: COT.tel || "", p_nro: COT.afil ? COT.afil.nro : "", p_afiliado: COT.afil ? COT.afil.nombre : (COT.paciente || ""),
-      p_contacto: COT.perfil || "", p_items: items});
-    toast("Pedido guardado: lo ves en «🛒 Para comprar»");
+    const r = await rpc("medicyn_cot_pedido_armar", {p_tel: COT.tel || "", p_nro: COT.afil.nro, p_claves: claves, p_cajas: cajas, p_extra: extra, p_contacto: COT.perfil || ""});
+    const venc = (r.items || []).filter(x => x.clave && !x.vigente).length;
+    toast(`Pedido guardado (${claves.length} autorizado${claves.length == 1 ? "" : "s"}${extra.length ? `, ${extra.length} sin autorizar` : ""}${venc ? `, ${venc} con la autorización vencida` : ""}): lo ves en Compras`);
   } catch (e) { toast(e.message, true); }
 }
 const PC = {abierto: false, pedidos: [], stk: {}, cargando: false, error: ""};
