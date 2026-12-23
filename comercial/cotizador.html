@@ -44,6 +44,7 @@
   .row .nm b{font-size:13.5px;display:block;line-height:1.25;overflow-wrap:anywhere}
   .row .nm span{font-size:11.5px;color:var(--gris)}
   .row .nm .agot{font-style:normal;color:#b4532a;font-weight:600}
+  .agsw{margin:8px 2px 2px}
   .row .pr{text-align:right;flex:none;white-space:nowrap}
   .row .pr b{font-size:15px;color:var(--teal-deep);font-weight:800}
   .row .pr span{display:block;font-size:10.5px;color:var(--gris)}
@@ -206,7 +207,7 @@ const LISTAS_POR_USER = { 520:[3,16,5], 215:[3,16], 18:[3,16,5], 498:[3,16,5] };
 const LISTAS_DEF=[3,16,5];
 
 let PERFIL=null, USERID=null, COMERCIAL="";
-const ST={ listas:[], lista:null, modo:"cotizacion", conIva:false, conEscalera:false, escAbierta:null,
+const ST={ listas:[], lista:null, modo:"cotizacion", conIva:false, conAgotados:false, conEscalera:false, escAbierta:null,
            lotes:{}, _lotesDone:null, lotAbierto:null, conVto:false,
            q:"", res:[], buscando:false, items:[], precios:{}, tiers:{}, pvp:{}, taxes:{}, taxmap:null,
            cartera:null, fuera:[], qCli:"", guardado:null, pdf:null };
@@ -342,9 +343,10 @@ const buscar = EYG.buscador(async v=>{
        la web lo que se agota: Maricruz no encontraba las ampollas de diclofenac
        (agotadas el 22/12) y en la tienda le decía "no tiene permisos". Acá se
        busca además directo en Odoo, palabra por palabra, para que la comercial
-       vea el precio de lo agotado. Va debajo, marcado "sin stock · no figura en
-       la web", así no se confunde con lo que hay para vender. */
-    try{
+       vea el precio de lo agotado. Diego: que NO alargue la lista → solo con el
+       interruptor "Ver también agotados" (apagado de entrada). Va debajo,
+       marcado "agotado · no está en la web". */
+    if(ST.conAgotados) try{
       const toks=q.split(/\s+/).filter(t=>t.length>=2).slice(0,5);
       if(toks.length){
         const dom=[["sale_ok","=",true],["active","=",true]].concat(EYG.SIN_OCULTAS);
@@ -355,6 +357,7 @@ const buscar = EYG.buscador(async v=>{
         prods=prods.concat(extra||[]);
       }
     }catch(e){}
+    if(!ST.conAgotados) prods=prods.filter(p=>!(p.is_published===false && !(p.qty_available>0)));
     if(token!==ST._tk) return;
     await cargarPrecios(prods);
     if(token!==ST._tk) return;
@@ -432,13 +435,13 @@ function limpiaNom(n){ return String(n||"").replace(/^\[[^\]]*\]\s*/,"").trim();
 /* La cotización sobrevive a recargas y a cambiar de módulo: es un borrador de
    trabajo del comercial, no un dato del sistema, así que vive en el navegador. */
 const LSKEY="eyg_cotizador";
-function guardar(){ try{ localStorage.setItem(LSKEY, JSON.stringify({items:ST.items, lista:ST.lista, modo:ST.modo, conIva:ST.conIva, conEscalera:ST.conEscalera, conVto:ST.conVto, guardado:ST.guardado, pdf:ST.pdf})); }catch(e){} }
+function guardar(){ try{ localStorage.setItem(LSKEY, JSON.stringify({items:ST.items, lista:ST.lista, modo:ST.modo, conIva:ST.conIva, conEscalera:ST.conEscalera, conVto:ST.conVto, conAgotados:ST.conAgotados, guardado:ST.guardado, pdf:ST.pdf})); }catch(e){} }
 function restaurar(){
   try{ const o=JSON.parse(localStorage.getItem(LSKEY)||"{}");
     if(Array.isArray(o.items)) ST.items=o.items;
     if(o.lista && ST.listas.some(l=>l.id===o.lista)) ST.lista=o.lista;
     if(o.modo) ST.modo=o.modo;
-    ST.conIva=!!o.conIva; ST.conEscalera=!!o.conEscalera; ST.conVto=!!o.conVto;
+    ST.conIva=!!o.conIva; ST.conEscalera=!!o.conEscalera; ST.conVto=!!o.conVto; ST.conAgotados=!!o.conAgotados;
     if(o.guardado && o.guardado.id) ST.guardado=o.guardado;   // el presupuesto ya creado sobrevive a la recarga
     if(o.pdf && typeof o.pdf==="object") ST.pdf=o.pdf;          // destinatario, referencia, etc. del último PDF
   }catch(e){}
@@ -459,6 +462,8 @@ async function setLista(id){
 }
 function setModo(m){ ST.modo=m; guardar(); render(); }
 function setIva(v){ ST.conIva=!!v; guardar(); render(); }
+/* Agotados: apagado de entrada para que la lista no se llene de lo que no hay. */
+function setAgotados(v){ ST.conAgotados=!!v; guardar(); render(); if((ST.q||"").trim().length>=2) buscar(ST.q); }
 function setEscalera(v){ ST.conEscalera=!!v; guardar(); render(); }
 function setVto(v){ ST.conVto=!!v; guardar(); render(); }
 
@@ -495,6 +500,7 @@ function render(){
     <div class="cot">
       <div class="card pad">
         <div class="search">🔎 <input id="q" placeholder="Buscar por nombre, droga o código… (ej: ibu 600)" value="${esc(ST.q)}"></div>
+        <label class="swi agsw" title="Suma a la búsqueda los productos que hoy no tienen stock (no se ven en la web), con su precio. Para consultar algo puntual."><input type="checkbox" ${ST.conAgotados?"checked":""} onchange="setAgotados(this.checked)"> Ver también agotados</label>
         <div class="res" id="res"></div>
       </div>
       <div>
@@ -518,7 +524,7 @@ function pintarRes(){
   const c=document.getElementById("res"); if(!c) return;
   if(ST.buscando){ c.innerHTML='<div class="spin"></div>'; return; }
   if(!(ST.q||"").trim()){ c.innerHTML='<div class="vacio">Buscá un producto para empezar.<br><span style="font-size:12px">Tolera el tipeo y busca por droga: "ibu 600", "taf 1g".</span></div>'; return; }
-  if(!ST.res.length){ c.innerHTML='<div class="vacio">No encontré nada con eso.</div>'; return; }
+  if(!ST.res.length){ c.innerHTML='<div class="vacio">No encontré nada con eso.'+(ST.conAgotados?'':'<br><span style="font-size:12px">Si es algo que hoy no hay, tildá “Ver también agotados”.</span>')+'</div>'; return; }
   c.innerHTML=ST.res.map(p=>{
     const base=ST.precios[p.id];
     const t=(ST.taxmap&&ivaDe(p.taxes_id))||null;
@@ -530,7 +536,7 @@ function pintarRes(){
     const escP = maxD>0 ? `<div class="escmini">Por cantidad, hasta −${EYG.pct(maxD)}</div>` : "";
     return `<div class="row">
       <div class="nm"><b>${esc(limpiaNom(p.name))}</b>
-        <span>${p.default_code?esc(p.default_code)+" · ":""}${t?esc(t.label):""}${p.qty_available>0?` · ${nf(p.qty_available)} en stock`:(p.is_published===false?` · <i class="agot">sin stock · no figura en la web</i>`:" · sin stock")}</span>${escP}
+        <span>${p.default_code?esc(p.default_code)+" · ":""}${t?esc(t.label):""}${p.qty_available>0?` · ${nf(p.qty_available)} en stock`:(p.is_published===false?` · <i class="agot">agotado · no está en la web</i>`:" · sin stock")}</span>${escP}
         ${vtoHTML(p.id,false)}</div>
       <div class="pr"><b>${pr!=null?money(pr):"—"}</b><span>${pr!=null?(ST.conIva?"c/IVA":"neto")+" c/u":"sin precio en la lista"}</span></div>
       <button class="add ${ya?"qui":""}" onclick="agregar(${p.id})">${ya?"✓ Quitar":"＋ Sumar"}</button>
