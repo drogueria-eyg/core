@@ -618,7 +618,7 @@ async function detectarAfiliado(){
     const d = await rpc("medicyn_cot_afiliado_detectar", {p_texto: COT.texto, p_tel: COT.tel, p_perfil: COT.perfil || ""});
     COT.dni = d.dni || null; COT.candAf = d.candidatos || [];
     const mejor = COT.candAf.filter(c => c.prio === (COT.candAf[0] || {}).prio);
-    if (mejor.length === 1) await elegirAfiliado(mejor[0].nro, mejor[0].por);
+    if (mejor.length === 1 && mejor[0].prio <= 3) await elegirAfiliado(mejor[0].nro, mejor[0].por);
     else pintarCot();
   } catch (e) { toast(e.message, true); }
 }
@@ -665,6 +665,19 @@ function aplicarCobertura(){
       const x = w.length >= 4 && COT.cob.find(x => x.ficha && lev(w, normD(String(x.producto).split(/\s+/)[0])) <= 2);
       if (x) { it.cands.unshift(x.ficha); elegirSilencio(it, x.ficha); it.porCob = String(x.producto); }
     }
+    // Renglón sin nombre legible ("[ilegible] 50 mg x 30"): si una sola cosa de su autorización
+    // tiene esa concentración (y esas unidades), es esa.
+    if (!it.sel) {
+      const l = String(it.linea).toLowerCase().replace(",", ".");
+      const mc = l.match(/(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|ui)\b/), mu = l.match(/x\s*(\d{1,3})\b/);
+      if (mc) {
+        const conc = mc[1] + mc[2], usadas = COT.items.filter(o => o !== it && o.sel).map(o => cobDe(o.sel)).filter(Boolean);
+        const xs = COT.cob.filter(x => x.ficha && String(x.clave || "").split("|")[1] === conc && !usadas.includes(x)
+          && (!mu || Number(x.ficha.unidades) === Number(mu[1])));
+        if (xs.length === 1) { it.cands.unshift(xs[0].ficha); elegirSilencio(it, xs[0].ficha); it.porCob = String(xs[0].producto) + ": el renglón no se lee, pero es lo único de " + mc[1] + " " + mc[2] + " que tiene autorizado"; }
+      }
+    }
+
     const c = it.sel && cobDe(it.sel);
     if (!c) return;
     const u = Number(it.sel.unidades);

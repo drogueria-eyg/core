@@ -44,7 +44,19 @@ begin
     select a.nro_afiliado, 'el CUIL del mensaje', 2 from medicyn_afiliado a
      where regexp_replace(coalesce(a.cuil, ''), '\D', '', 'g') = any(v_nums) and coalesce(a.cuil, '') <> ''
     union all
+    -- 2b) un n.º de afiliado con UN dígito distinto (receta a mano mal leída): con su nombre en el texto
+    --     cuenta como el n.º; sin nombre queda como candidato para revisar (no se elige solo)
+    select a.nro_afiliado,
+           case when nom.ok then 'un n.º casi igual al del mensaje y su nombre' else 'un n.º casi igual al del mensaje (revisalo)' end,
+           case when nom.ok then 2 else 4 end
+      from medicyn_afiliado a
+      join unnest(v_nums) n on length(n) = length(a.nro_afiliado) and length(n) >= 6 and n <> a.nro_afiliado
+       and (select count(*) from generate_series(1, length(n)) i where substr(n, i, 1) <> substr(a.nro_afiliado, i, 1)) = 1,
+      lateral (select exists (select 1 from regexp_split_to_table(btrim(medicyn__cot_txt(a.apellido_nombres)), ' ') w
+                               where length(w) >= 4 and position(' ' || w || ' ' in v_txt) > 0) ok) nom
+    union all
     -- 3) apellido + algún nombre escritos en el pedido o en el perfil de WhatsApp
+
     select a.nro_afiliado, 'el nombre del mensaje', 3 from medicyn_afiliado a,
            lateral (select array_agg(w) ws from regexp_split_to_table(btrim(medicyn__cot_txt(a.apellido_nombres)), ' ') w where length(w) >= 3) p
      where p.ws is not null and array_length(p.ws, 1) >= 2
