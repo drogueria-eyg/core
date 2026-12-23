@@ -349,18 +349,47 @@ window.EYG = (function(){
      cartel. Ahora se detecta el token muerto, se cierra la sesión sucia y se
      muestra el formulario de ingreso, que es lo único que hace falta. */
   let _sesionVencida = false;
+  let _errorPerfil = false;   // no se pudo leer el perfil por conexión (≠ no existe)
   const esErrorDeSesion = e => !!e && /jwt|jws|token|PGRST301|PGRST302|invalid.*claim/i
     .test(String(e.code||"") + " " + String(e.message||""));
 
   async function perfil(){
-    _sesionVencida = false;
+    _sesionVencida = false; _errorPerfil = false;
     const s = await session(); if(!s) return null;
     const email = (s.user.email||"").toLowerCase();
-    const {data, error} = await supa().from("core_users").select("email,nombre,rol,comercial_ref,activo,debe_cambiar_pwd,modulos_extra,modulos_quita").eq("email",email).maybeSingle();
+    const leer = () => supa().from("core_users").select("email,nombre,rol,comercial_ref,activo,debe_cambiar_pwd,modulos_extra,modulos_quita").eq("email",email).maybeSingle();
+    let {data, error} = await leer();
     if(!data && esErrorDeSesion(error)){
       _sesionVencida = true;
       try{ await supa().auth.signOut(); }catch(e){}
       return null;
+    }
+    /* 23/12/2026 · Ruth vio "No hay un perfil en el Core" teniendo perfil activo.
+       Si la credencial guardada quedó vieja (otra pestaña la renovó, la compu
+       estuvo suspendida), la consulta sale SIN usuario y la base la contesta
+       vacía, sin error: parecía que no existía el perfil. Antes de decir eso se
+       confirma la sesión con el servidor, se renueva y se lee de nuevo. Si la
+       sesión ya no sirve → a ingresar; si es la conexión → "reintentá", nunca
+       "no hay perfil". */
+    if(!data){
+      let gu = null, ge = null;
+      try{ ({data:gu, error:ge} = await supa().auth.getUser()); }catch(e){ ge = e; }
+      if(ge && (ge.status===401 || ge.status===403 || esErrorDeSesion(ge) || /session|refresh/i.test(String(ge.message||"")))){
+        _sesionVencida = true;
+        try{ await supa().auth.signOut(); }catch(e){}
+        return null;
+      }
+      if(ge || !gu || !gu.user){ _errorPerfil = true; return null; }
+      let re = null;
+      try{ ({error:re} = await supa().auth.refreshSession()); }catch(e){ re = e; }
+      if(re){ _sesionVencida = true; try{ await supa().auth.signOut(); }catch(e){} return null; }
+      ({data, error} = await leer());
+      if(!data && esErrorDeSesion(error)){
+        _sesionVencida = true;
+        try{ await supa().auth.signOut(); }catch(e){}
+        return null;
+      }
+      if(!data && error){ _errorPerfil = true; return null; }
     }
     if(data) data._h = await huella(data.email || email);
     /* Interruptores del Core (core_config). Se leen acá, una vez, para que el
@@ -419,6 +448,7 @@ window.EYG = (function(){
     if(!s){ showLogin(); return; }
     const p = await perfil();
     if(_sesionVencida){ showLogin(); return; }          // credencial muerta: a ingresar de nuevo
+    if(_errorPerfil){ gateMsg("⚠️","No pudimos verificar tu acceso","Hubo un problema de conexión. Recargá la página en unos segundos; si sigue, cerrá sesión y volvé a ingresar.", false); return; }   // no se pudo leer el perfil (conexión)
     if(!p || !p.activo){ gateMsg("🔒","Sin acceso", accesoMsg(p,s), false); return; }
     if(comercialLock(p)) return;   // comercial fuera de su panel → a su panel
     if(medycinLock(p)) return;     // equipo de Medycin → a su gestión de afiliados
@@ -443,6 +473,7 @@ window.EYG = (function(){
     if(!s){ showLogin(); return new Promise(()=>{}); }
     const p = await perfil();
     if(_sesionVencida){ showLogin(); return new Promise(()=>{}); }   // credencial muerta: a ingresar de nuevo
+    if(_errorPerfil){ gateMsg("⚠️","No pudimos verificar tu acceso","Hubo un problema de conexión. Recargá la página en unos segundos; si sigue, cerrá sesión y volvé a ingresar.", false); return new Promise(()=>{}); }   // no se pudo leer el perfil (conexión)
     if(!p || !p.activo){ gateMsg("🔒","Sin acceso", accesoMsg(p,s), false); return new Promise(()=>{}); }
     if(comercialLock(p)) return new Promise(()=>{});   // comercial fuera de su panel → a su panel
     if(medycinLock(p)) return new Promise(()=>{});     // equipo de Medycin → a su gestión de afiliados
