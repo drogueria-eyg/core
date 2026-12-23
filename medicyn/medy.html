@@ -628,6 +628,8 @@ async function elegirAfiliado(nro, por){
     if (!r.ok) { toast(r.error, true); return; }
     COT.afil = Object.assign(r.afiliado, {por: por || "el n.º que cargaste"}); COT.cob = r.items || [];
     aplicarCobertura(); COT.msgEditado = false; pintarCot(); cargarStock();
+    // Se completa la ficha sola: teléfono de la charla y DNI de la receta, sólo si faltan.
+    if ((!COT.afil.tel && COT.tel) || (!COT.afil.dni && COT.dni)) await guardarAfiliado(true);
   } catch (e) { toast(e.message, true); }
 }
 function buscarAfiliado(){
@@ -635,14 +637,17 @@ function buscarAfiliado(){
   if (!v) { toast("Escribí el n.º de afiliado", true); return; }
   elegirAfiliado(v, "el n.º que cargaste");
 }
-async function guardarAfiliado(){
+async function guardarAfiliado(auto){
   const a = COT.afil; if (!a) return;
   const tel = !a.tel && COT.tel ? COT.tel : null, dni = !a.dni && COT.dni ? COT.dni : null;
+  if (!tel && !dni) return;
   try {
     await rpc("medicyn_cot_afiliado_guardar", {p_nro: a.nro, p_tel: tel, p_dni: dni});
     if (tel) a.tel = tel; if (dni) a.dni = dni;
-    toast("Guardado en su ficha"); pintarCot();
-  } catch (e) { toast(e.message, true); }
+    a.guardado = [tel ? "tel. " + telefono(tel) : "", dni ? "DNI " + dni : ""].filter(Boolean).join(" y ");
+    if (!auto) toast("Guardado en su ficha");
+    pintarCot();
+  } catch (e) { toast("No pude guardar en su ficha: " + e.message, true); }
 }
 /* Qué autorización cubre un producto: el del Anexo o un equivalente exacto;
    si no, misma droga y concentración. */
@@ -703,8 +708,10 @@ function barraAfiliado(){
     let est = !cob.length ? "No tiene medicamentos autorizados cargados." : (vig ? `${vig} medicamento${vig == 1 ? "" : "s"} autorizado${vig == 1 ? "" : "s"} vigente${vig == 1 ? "" : "s"}.` : "");
     if (venc.length) est += ` <b class="rojo">${venc.length === cob.length ? "Toda su autorización está vencida" : venc.length + " con la autorización vencida"} (venció el ${fechaAR(ult)}): hay que renovarla para aplicar la cobertura.</b>`;
     const fTel = !a.tel && COT.tel, fDni = !a.dni && COT.dni;
-    const guardar = (fTel || fDni) ? `<div class="af-guardar">📇 Su ficha no tiene ${[fTel ? "teléfono" : "", fDni ? "DNI" : ""].filter(Boolean).join(" ni ")}.
+    const guardar = a.guardado ? `<div class="af-guardar">📇 Guardé en su ficha ${esc(a.guardado)}.</div>`
+      : (fTel || fDni) ? `<div class="af-guardar">📇 Su ficha no tiene ${[fTel ? "teléfono" : "", fDni ? "DNI" : ""].filter(Boolean).join(" ni ")}.
       <button class="btn" type="button" onclick="guardarAfiliado()">Guardar ${[fTel ? "tel. " + esc(telefono(COT.tel)) : "", fDni ? "DNI " + esc(COT.dni) : ""].filter(Boolean).join(" y ")} en su ficha</button></div>` : "";
+
     return `<div class="af ${a.estado !== "activo" ? "inact" : ""}">
       <div>👤 <b>${esc(a.nombre)}</b> · n.º ${esc(a.nro)} · ${esc(a.condicion || "")} · ${esc(a.estado || "")} <small>(lo reconocí por ${esc(a.por)})</small>
         <a href="#" onclick="event.preventDefault();COT.afil=null;COT.cob=null;pintarCot()">cambiar</a></div>
