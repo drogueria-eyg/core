@@ -158,6 +158,13 @@
   .res-fuente{flex-basis:100%;font-size:11.5px;color:var(--gris)} .res-fuente a{color:var(--ipam)}
   .res-lista .alt{font-size:12px;color:#1d5fa8} .res-lista .alt a{color:#1d5fa8;font-weight:600}
   .res-acc{display:flex;gap:8px;flex-wrap:wrap}
+  .af{border:1px solid #c9dcef;background:#f4f9fe;border-radius:12px;padding:9px 14px;font-size:13px;display:flex;flex-direction:column;gap:5px}
+  .af small{color:var(--gris)} .af a{color:var(--ipam)} .af .rojo{color:var(--err)}
+  .af.inact{border-color:#f1b4b4;background:#fffafa} .af.sin{border-color:#f0d49a;background:#fffbf1}
+  .af-nro{display:flex;gap:6px} .af-nro input{border:1px solid var(--linea);border-radius:7px;padding:5px 8px;font-size:13px;width:170px}
+  .af-guardar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .cot .cb{display:inline-block;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;margin-top:4px}
+  .cot .cb.ok{background:#e8f1fb;color:#1d5fa8} .cot .cb.venc{background:#fff3dc;color:#9a5b00} .cot .cb.no{background:#f1f3f5;color:#5b6570}
 
 
   .b .cotiz{margin-top:4px;font-size:12px}
@@ -556,7 +563,7 @@ function cotizar(ev, idMsg){
   else texto = ent.slice(-15).sort((a, b) => b.texto.length - a.texto.length)[0]?.texto || "";
   const c = (S.d.chats || []).find(x => x.telefono === S.tel) || {};
   Object.assign(COT, {abierto: true, tel: S.tel, texto, items: [], msgEditado: false, leyendo: false,
-    paciente: ((c.perfil || "").split(" ")[0] || "")});
+    paciente: ((c.perfil || "").split(" ")[0] || ""), perfil: c.perfil || "", afil: null, cob: null, candAf: [], dni: null});
   pintarCot();
   if (texto) leerPedido();
 }
@@ -586,7 +593,111 @@ async function leerPedido(){
     COT.msgEditado = false;
   } catch (e) { toast(e.message, true); }
   COT.leyendo = false; pintarCot();
-  if (COT.items.length) cargarStock();
+  if (COT.items.length) {
+    cargarStock();
+    if (COT.afil) { aplicarCobertura(); pintarCot(); } else detectarAfiliado();
+  }
+}
+/* ---------- afiliado y cobertura ----------
+   Se reconoce al afiliado por el teléfono de la charla, un n.º de afiliado o
+   DNI escrito en el pedido, o su nombre; si no, se carga el n.º a mano. Con
+   eso cada renglón dice si está autorizado, con qué cobertura y si venció.
+   Lo que falte en su ficha (teléfono, DNI) se guarda con un botón. */
+const fechaAR = d => d ? String(d).slice(0, 10).split("-").reverse().join("/") : "";
+const normD = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z+]/g, "");
+function lev(a, b){
+  const m = a.length, n = b.length, d = Array.from({length: m + 1}, (_, i) => [i]);
+  for (let j = 1; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[m][n];
+}
+async function detectarAfiliado(){
+  try {
+    const d = await rpc("medicyn_cot_afiliado_detectar", {p_texto: COT.texto, p_tel: COT.tel, p_perfil: COT.perfil || ""});
+    COT.dni = d.dni || null; COT.candAf = d.candidatos || [];
+    const mejor = COT.candAf.filter(c => c.prio === (COT.candAf[0] || {}).prio);
+    if (mejor.length === 1) await elegirAfiliado(mejor[0].nro, mejor[0].por);
+    else pintarCot();
+  } catch (e) { toast(e.message, true); }
+}
+async function elegirAfiliado(nro, por){
+  try {
+    const r = await rpc("medicyn_cot_cobertura", {p_nro: String(nro).trim()});
+    if (!r.ok) { toast(r.error, true); return; }
+    COT.afil = Object.assign(r.afiliado, {por: por || "el n.º que cargaste"}); COT.cob = r.items || [];
+    aplicarCobertura(); COT.msgEditado = false; pintarCot(); cargarStock();
+  } catch (e) { toast(e.message, true); }
+}
+function buscarAfiliado(){
+  const v = ((document.getElementById("af-nro") || {}).value || "").replace(/\D/g, "");
+  if (!v) { toast("Escribí el n.º de afiliado", true); return; }
+  elegirAfiliado(v, "el n.º que cargaste");
+}
+async function guardarAfiliado(){
+  const a = COT.afil; if (!a) return;
+  const tel = !a.tel && COT.tel ? COT.tel : null, dni = !a.dni && COT.dni ? COT.dni : null;
+  try {
+    await rpc("medicyn_cot_afiliado_guardar", {p_nro: a.nro, p_tel: tel, p_dni: dni});
+    if (tel) a.tel = tel; if (dni) a.dni = dni;
+    toast("Guardado en su ficha"); pintarCot();
+  } catch (e) { toast(e.message, true); }
+}
+/* Qué autorización cubre un producto: el del Anexo o un equivalente exacto;
+   si no, misma droga y concentración. */
+function cobDe(f){
+  if (!f || !COT.cob) return null;
+  const id = Number(f.id);
+  const c = COT.cob.find(x => (x.ids || []).map(Number).includes(id));
+  if (c) return c;
+  const conc = String(f.conc || "").toLowerCase();
+  if (!conc) return null;
+  return COT.cob.find(x => { const p = String(x.clave || "").split("|"); return normD(p[0]) === normD(f.droga) && String(p[1] || "").toLowerCase() === conc; }) || null;
+}
+function aplicarCobertura(){
+  if (!COT.cob) return;
+  COT.items.forEach(it => {
+    if (it.quitado) return;
+    // Lo que no apareció en el catálogo se busca en su autorización (ej. escribió "Medacor" y es MEDOCOR AP).
+    if (!it.sel) {
+      const w = normD(String(it.linea).split(/\s+/)[0]);
+      const x = w.length >= 4 && COT.cob.find(x => x.ficha && lev(w, normD(String(x.producto).split(/\s+/)[0])) <= 2);
+      if (x) { it.cands.unshift(x.ficha); elegirSilencio(it, x.ficha); it.porCob = String(x.producto); }
+    }
+    const c = it.sel && cobDe(it.sel);
+    if (!c) return;
+    const u = Number(it.sel.unidades);
+    if (it.por_dia == null && Number(c.dosis) > 0 && u) it.cajas = Math.max(1, Math.ceil(Number(c.dosis) / u));
+    if (c.vigente && !it.descManual && Number(c.cobertura) > 0) { it.desc = Number(c.cobertura); it.descCob = true; }
+  });
+}
+function htmlCob(i){
+  const it = COT.items[i];
+  if (!COT.afil || !COT.cob || !it.sel || it.quitado) return "";
+  const c = cobDe(it.sel);
+  let t = it.porCob ? `<div class="sug">🩺 Lo tomé de su autorización (${esc(it.porCob)}).</div>` : "";
+  if (c && c.vigente) return t + `<span class="cb ok">🩺 Autorizado · ${esc(c.cobertura)}% hasta ${fechaAR(c.hasta)}</span>`;
+  if (c) return t + `<span class="cb venc">🩺 Autorización vencida el ${fechaAR(c.hasta)}</span>`;
+  const otra = [...it.cands, ...it.alts].find(f => f.id !== it.sel.id && Number(f.pvp) > 0 && cobDe(f));
+  return t + `<span class="cb no">🩺 No figura en su autorización</span>${otra ? ` <span class="sug">· autorizado: <a href="#" onclick="event.preventDefault();elegirId(${i},${otra.id})">${esc(nombreCorto(otra))}</a></span>` : ""}`;
+}
+function barraAfiliado(){
+  if (COT.afil) {
+    const a = COT.afil, cob = COT.cob || [];
+    const vig = cob.filter(x => x.vigente).length, venc = cob.filter(x => !x.vigente);
+    const ult = venc.map(x => String(x.hasta || "")).sort().pop();
+    let est = !cob.length ? "No tiene medicamentos autorizados cargados." : (vig ? `${vig} medicamento${vig == 1 ? "" : "s"} autorizado${vig == 1 ? "" : "s"} vigente${vig == 1 ? "" : "s"}.` : "");
+    if (venc.length) est += ` <b class="rojo">${venc.length === cob.length ? "Toda su autorización está vencida" : venc.length + " con la autorización vencida"} (venció el ${fechaAR(ult)}): hay que renovarla para aplicar la cobertura.</b>`;
+    const fTel = !a.tel && COT.tel, fDni = !a.dni && COT.dni;
+    const guardar = (fTel || fDni) ? `<div class="af-guardar">📇 Su ficha no tiene ${[fTel ? "teléfono" : "", fDni ? "DNI" : ""].filter(Boolean).join(" ni ")}.
+      <button class="btn" type="button" onclick="guardarAfiliado()">Guardar ${[fTel ? "tel. " + esc(telefono(COT.tel)) : "", fDni ? "DNI " + esc(COT.dni) : ""].filter(Boolean).join(" y ")} en su ficha</button></div>` : "";
+    return `<div class="af ${a.estado !== "activo" ? "inact" : ""}">
+      <div>👤 <b>${esc(a.nombre)}</b> · n.º ${esc(a.nro)} · ${esc(a.condicion || "")} · ${esc(a.estado || "")} <small>(lo reconocí por ${esc(a.por)})</small>
+        <a href="#" onclick="event.preventDefault();COT.afil=null;COT.cob=null;pintarCot()">cambiar</a></div>
+      <div>${est}</div>${guardar}</div>`;
+  }
+  const cands = (COT.candAf || []).map(c => `<button class="btn" type="button" onclick="elegirAfiliado('${esc(c.nro)}','${esc(c.por)}')">${esc(c.nombre)} · ${esc(c.nro)}</button>`).join(" ");
+  return `<div class="af sin"><div>👤 ¿De qué afiliado es el pedido? ${cands ? "Puede ser: " + cands : "No lo reconocí en el mensaje: pedile el n.º de afiliado."}</div>
+    <div class="af-nro"><input id="af-nro" placeholder="N.º de afiliado" inputmode="numeric" onkeydown="if(event.key==='Enter')buscarAfiliado()"><button class="btn" type="button" onclick="buscarAfiliado()">Ver cobertura</button></div></div>`;
 }
 /* Lectura sin IA: un medicamento por renglón, con su concentración, "x60" y "2 x día". */
 function leerSinIA(texto){
@@ -672,6 +783,15 @@ function autoStock(){
 function elegirSilencio(it, f){
   it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
   it.buscando = false; it.encontrados = null; it.quitado = false;
+  descSegunCob(it);
+}
+/* Si el producto elegido está autorizado y vigente, el descuento es su cobertura;
+   si deja de estarlo, vuelve al descuento general (salvo que se haya tocado a mano). */
+function descSegunCob(it){
+  if (it.descManual || !COT.cob) return;
+  const c = it.sel && cobDe(it.sel);
+  if (c && c.vigente && Number(c.cobertura) > 0) { it.desc = Number(c.cobertura); it.descCob = true; }
+  else if (it.descCob) { it.desc = COT.desc; it.descCob = false; }
 }
 function estadoStock(it){
   if (it.quitado) return {k: "quitado"};
@@ -769,7 +889,9 @@ function elegir(i, f){
   const it = COT.items[i];
   it.sel = f; it.pvp = Number(f.pvp) || 0; it.costo = Number(f.costo) || 0; it.cajas = cajasPara(f, it.por_dia);
   it.buscando = false; it.encontrados = null; it.quitado = false; it.tocado = true; it.autoStock = null;
+  descSegunCob(it);
   pintarCot();
+
 }
 function costoDe(it){
   if (it.costo > 0) return it.costo;
@@ -793,6 +915,12 @@ function textoMensaje(){
   }
   const faltan = COT.items.filter(it => !it.sel && !it.quitado);
   if (faltan.length) t += `\nTodavía estamos consultando: ${faltan.map(it => it.linea).join(", ")}.\n`;
+  if (COT.afil && COT.cob) {
+    const venc = vivos.map(it => cobDe(it.sel)).filter(c => c && !c.vigente).map(c => String(c.hasta || "")).sort();
+    const noAut = vivos.filter(it => !cobDe(it.sel)).map(it => nombreCorto(it.sel));
+    if (venc.length) t += `\n⚠️ Tu autorización de IPAM Salud venció el ${fechaAR(venc[venc.length - 1])}. Para aplicar la cobertura hay que renovarla.\n`;
+    if (noAut.length) t += `\nNo figuran en tu autorización: ${noAut.join(", ")}.\n`;
+  }
   t += `\n*Total: ${plata(total)}*`;
   if (descs.length === 1 && descs[0] > 0) t += `\n(Precios con ${descs[0]}% de descuento sobre el precio de lista.)`;
   return t;
@@ -806,7 +934,7 @@ function pintarCot(){
     const opc = (lista, tit) => lista.length ? `<optgroup label="${tit}">${lista.slice(0, 12).map(f =>
       `<option value="${f.id}" ${it.sel && it.sel.id === f.id ? "selected" : ""}>${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${etqStock(f)}</option>`).join("")}</optgroup>` : "";
     const sel = `<select onchange="cambiarSel(${i}, this.value)">${it.sel ? "" : '<option value="">— No se encontró —</option>'}${opc(it.cands, "Lo que pidió")}${opc(it.alts, "Alternativas (misma droga y dosis)")}<option value="buscar">🔎 Buscar otro…</option><option value="quitar">✕ No cotizar este</option></select>`;
-    const sug = `<div data-c="sug"></div>`;
+    const sug = `<div data-c="cob"></div><div data-c="sug"></div>`;
     const bus = it.buscando ? `<div class="bus"><input id="bus-${i}" placeholder="Nombre o droga" onkeydown="if(event.key==='Enter')buscarOtro(${i})"><button class="btn" type="button" onclick="buscarOtro(${i})">Buscar</button></div>${it.encontrados ? `<div class="res">${it.encontrados.length ? it.encontrados.map((f, k) => `<div onclick="elegirEncontrado(${i},${k})">${esc(nombreCorto(f))} · ${f.pvp > 0 ? plata(f.pvp) : "sin PVP"}${etqStock(f)}</div>`).join("") : "<div>No hay nada con eso.</div>"}</div>` : ""}` : "";
     const falta = !it.sel && !it.quitado ? `<div class="falta">No está en el catálogo: buscalo con "Buscar otro" o queda para conseguir.</div>` : "";
     if (it.quitado) return `<tr style="opacity:.5"><td class="ped">${esc(it.linea)}</td><td colspan="${M ? 9 : 6}">No se cotiza · <a href="#" onclick="event.preventDefault();COT.items[${i}].quitado=false;pintarCot()">volver a incluir</a></td></tr>`;
@@ -830,7 +958,7 @@ function pintarCot(){
           ${M ? `<label title="Para los productos que en Odoo no tienen costo">Sin costo: estimar al <input type="number" min="0" max="100" step="1" value="${esc(COT.estimar)}" placeholder="—" oninput="COT.estimar=this.value;recalcular()"> % del PVP</label>` : ""}
           <button class="btn prim" type="button" onclick="leerPedido()" ${COT.leyendo ? "disabled" : ""}>${COT.leyendo ? "Leyendo el pedido…" : (COT.items.length ? "Volver a leer" : "Cotizar")}</button>
         </div></div>
-      ${COT.items.length ? `<div id="cot-res"></div><div class="cot-tabla"><table><thead><tr><th>Pidió</th><th>Producto</th><th>Stock</th><th class="n">Cajas</th><th class="n">PVP u.</th><th class="n">Desc. %</th><th class="n">Precio afiliado</th>
+      ${COT.items.length ? `${barraAfiliado()}<div id="cot-res"></div><div class="cot-tabla"><table><thead><tr><th>Pidió</th><th>Producto</th><th>Stock</th><th class="n">Cajas</th><th class="n">PVP u.</th><th class="n">Desc. %</th><th class="n">Precio afiliado</th>
         ${M ? '<th class="n int">Costo u.</th><th class="n int">Costo total</th><th class="n int">Margen</th>' : ""}</tr></thead>
         <tbody>${filas}</tbody>
         <tfoot><tr><td colspan="6">Total</td><td class="n" id="t-precio"></td>${M ? '<td class="int"></td><td class="n int" id="t-costo"></td><td class="n int" id="t-margen"></td>' : ""}</tr></tfoot></table></div>
@@ -852,6 +980,7 @@ function recalcular(){
     tr.className = "st-" + estadoStock(it).k;
     const st = tr.querySelector('[data-c="stock"]'); if (st) st.innerHTML = htmlStock(it);
     const sg = tr.querySelector('[data-c="sug"]'); if (sg) sg.innerHTML = sugDe(i);
+    const cb = tr.querySelector('[data-c="cob"]'); if (cb) cb.innerHTML = htmlCob(i);
     if (it.sel) { tp += c.precio; if (c.margen === null) sinCosto = true; else { tc += c.costo; tm += c.margen; tpc += c.precio; } }
     tr.querySelector('[data-c="precio"]').textContent = it.sel ? plata(c.precio) : "—";
     const co = tr.querySelector('[data-c="costo"]'), ma = tr.querySelector('[data-c="margen"]');
@@ -869,7 +998,7 @@ function recalcular(){
 function campo(i, k, v){ const it = COT.items[i]; it[k] = Number(v) || 0; if (k === "desc") it.descManual = true; recalcular(); }
 function descGeneral(v){
   COT.desc = Number(v) || 0;
-  COT.items.forEach((it, i) => { if (!it.descManual) { it.desc = COT.desc; const inp = document.querySelector(`#cot tr[data-i="${i}"] td:nth-child(6) input`); if (inp) inp.value = it.desc; } });
+  COT.items.forEach((it, i) => { if (!it.descManual && !it.descCob) { it.desc = COT.desc; const inp = document.querySelector(`#cot tr[data-i="${i}"] td:nth-child(6) input`); if (inp) inp.value = it.desc; } });
   recalcular();
 }
 function cambiarSel(i, v){
