@@ -449,32 +449,40 @@ async function cargarNumeros(){
   }catch(e){ ST.NUM={error:e.message}; }
   if(!ST.sel && ST.tabEq==="numeros"){ $("root").innerHTML=numerosHtml(); enganchesNumeros(); }
 }
-function erroresSalud(h){ const out=[]; ((h&&h.entities)||[]).forEach(e=>(e.errors||[]).forEach(x=>out.push(x.error_description+(x.possible_solution?" — "+x.possible_solution:"")))); return [...new Set(out)]; }
+/* Avisos de Meta: se descartan los de llamadas (SIP, no usamos llamadas) y se traducen los conocidos. */
+function erroresSalud(h){ const out=[]; ((h&&h.entities)||[]).forEach(e=>(e.errors||[]).forEach(x=>{
+    const t=(x.error_description||"")+" "+(x.possible_solution||"");
+    if(/\bSIP\b|calling/i.test(t)) return;
+    if(/payment method/i.test(t)) out.push("Problema con el medio de pago en Meta: mientras no se cargue una tarjeta válida, el número solo puede responder; no puede iniciar conversaciones (plantillas, difusiones).");
+    else if(/display name/i.test(t)) out.push("Meta todavía no aprobó el nombre visible del número.");
+    else out.push("Meta avisa: "+t.trim());
+  })); return [...new Set(out)]; }
+function puedeEnviar(hs){ const c=(hs||{}).can_send_message; return c==="AVAILABLE"?["Sí","ok"]:c==="LIMITED"?["Solo responder (no puede iniciar chats)","mal"]:c==="BLOCKED"?["No, bloqueado","mal"]:["—",""]; }
 function numerosHtml(){
   const N=ST.NUM;
   if(!N||N.cargando) return `<div class="card muted">Consultando a Meta el estado de cada número…</div>`;
   if(N.error) return `<div class="card mal">No se pudo leer el estado: ${esc(N.error)}</div>`;
-  const fila=(t,v,cls)=>`<tr><td class="muted">${t}</td><td class="${cls||""}">${v}</td></tr>`;
+  const fila=(t,v,cls)=>`<tr><td class="muted" style="white-space:nowrap;width:1%">${t}</td><td class="${cls||""}">${v}</td></tr>`;
   const tarjetas=N.filas.map(({n,d,meta,salud,uin,uout,hoyc})=>{
     const cal=CAL[meta.quality_rating||n.calidad]||[meta.quality_rating||n.calidad||"—",""];
     const tier=salud.messaging_limit_tier||n.tier;
-    const cta=d.cuenta||{}, sal=d.salud||{}, puede=(sal.health_status||{}).can_send_message;
-    const errs=erroresSalud(sal.health_status).concat(erroresSalud(salud.health_status));
+    const cta=d.cuenta||{}, sal=d.salud||{}, pe=puedeEnviar(salud.health_status||sal.health_status);
+    const errs=[...new Set(erroresSalud(sal.health_status).concat(erroresSalud(salud.health_status)))];
     const nom=meta.verified_name||n.nombre_visible||"—";
     const nuevo=meta.new_name_status&&meta.new_name_status!=="NONE"&&meta.new_display_name?`<br><small class="muted">Cambio a «${esc(meta.new_display_name)}»: ${esc(NOMBRE_EST[meta.new_name_status]||meta.new_name_status)}</small>`:"";
     return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
         <div><h3>${esc(n.comercial)}</h3><div class="sub">${esc(telLindo(n.telefono))} · conectado al Core ${n.alta?new Date(n.alta).toLocaleDateString("es-AR"):""}</div></div>
         <div style="display:flex;gap:8px"><a class="adj" href="mi-whatsapp.html?num=${esc(n.phone_id)}">Abrir chats</a><a class="adj vercom" href="#" data-p="${esc(n.phone_id)}">Ver desempeño</a></div></div>
       <table>${[
-        fila("Puede enviar mensajes", puede==="AVAILABLE"?"Sí":puede==="LIMITED"?"Con límites":puede==="BLOCKED"?"No, bloqueado":"—", puede==="AVAILABLE"?"ok":puede?"mal":""),
-        fila("Nombre que ven los clientes", esc(nom)+nuevo),
-        fila("Calidad según Meta", cal[0], cal[1]),
-        fila("Límite de clientes nuevos por día", tier?(TIER[tier]||esc(tier)):"—"),
+        fila("Puede enviar", pe[0], pe[1]),
+        fila("Nombre visible", esc(nom)+nuevo),
+        fila("Calidad (Meta)", cal[0], cal[1]),
+        tier?fila("Límite diario", (TIER[tier]||esc(tier))+" clientes nuevos"):"",
         fila("En el celular", meta.is_on_biz_app===false?"No (solo desde el Core)":"Sí, sigue en WhatsApp Business"),
-        fila("Cuenta de WhatsApp", cta.account_review_status==="APPROVED"?"Aprobada":esc(cta.account_review_status||"—"), cta.account_review_status==="APPROVED"?"ok":""),
-        fila("Medio de pago en Meta", sal.primary_funding_id?"Cargado":"Falta cargar una tarjeta (sin eso no salen plantillas ni difusiones)", sal.primary_funding_id?"ok":"mal"),
-        fila("Último mensaje recibido", haceTxt(uin)),
-        fila("Último mensaje enviado", haceTxt(uout)),
+        fila("Cuenta", cta.account_review_status==="APPROVED"?"Aprobada":esc(cta.account_review_status||"—"), cta.account_review_status==="APPROVED"?"ok":""),
+        fila("Medio de pago", sal.primary_funding_id&&!errs.some(e=>/medio de pago/.test(e))?"Cargado":"Falta o tiene un problema", sal.primary_funding_id&&!errs.some(e=>/medio de pago/.test(e))?"ok":"mal"),
+        fila("Último recibido", haceTxt(uin)),
+        fila("Último enviado", haceTxt(uout)),
         fila("Mensajes de hoy", fN(hoyc)),
       ].join("")}</table>
       ${errs.length?`<div class="nota mal" style="margin-top:8px">${errs.map(esc).join("<br>")}</div>`:""}</div>`;
