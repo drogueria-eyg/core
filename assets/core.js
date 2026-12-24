@@ -677,14 +677,15 @@ window.EYG = (function(){
       desc:"Tu número de WhatsApp en el Core, sin dejar el celular: quién espera respuesta, tus chats y las ofertas a tu cartera por plantilla oficial.",
       roles:["comercial","lider"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
+      ocultarJefes:true,   /* 24/12/2026 (Diego): dirección lo ve todo en la Central de WhatsApp; la página sigue abriendo (botón "Abrir chats") */
       path:()=>"comercial/mi-whatsapp.html"},
     /* Desempeño comercial (24/12/2026, pedido de Diego): cómo trabaja cada comercial
        en SU WhatsApp (mensajes, horarios, tiempo activa, respuesta, productos que
        ofrece, chats para leer) cruzado con lo que vende en Odoo. Los números de
        WhatsApp los arma la función wspc_desempeno de Supabase, que solo responde a
        admin y dirección. Solo dirección: incluye leer las conversaciones. */
-    {key:"desempeno", dept:"comercial", cat:"Comercial", ico:"📈", titulo:"Desempeño comercial",
-      desc:"Seguimiento de cada comercial por su WhatsApp: mensajes, horarios, tiempo activa, cuánto tarda en responder, qué productos ofrece, sus chats y las ventas que concreta.",
+    {key:"desempeno", dept:"comercial", cat:"Comercial", ico:"📱", titulo:"Central de WhatsApp",
+      desc:"Los WhatsApp de EyG en un solo lugar: estado y conexión de cada número, desempeño de cada comercial (mensajes, horarios, respuesta, productos que ofrece, ventas) y todas sus conversaciones.",
       roles:["direccion"], ready:true, path:()=>"comercial/desempeno.html"},
     /* Plataformas: cómo nos va en los portales de compras de salud (Bionexo, y
        más adelante Portada Salud). Los dos números que manda el tablero miden
@@ -1015,10 +1016,13 @@ window.EYG = (function(){
     if(p.rol==="admin"||p.rol==="direccion") return true;
     return m.roles.includes(p.rol);
   }
+  /* Módulos que dirección no necesita en el menú (ocultarJefes): siguen abriendo por link. */
+  function ocultoJefe(m, p){ p=p||{}; return !!m.ocultarJefes && (esSuper(p._h) || p.rol==="admin" || p.rol==="direccion"); }
+  function enMenu(m, p){ return puedeVer(m,p) && !ocultoJefe(m,p); }
   function T(v,p){ return typeof v==="function" ? v(p) : v; }  // título/desc pueden depender del rol
 
   function sidebar(perfil, activeKey){
-    const vis = MODULOS.filter(m=>puedeVer(m,perfil));
+    const vis = MODULOS.filter(m=>enMenu(m,perfil));
     const grupos = DEPTS.map(d=>({d, mods:vis.filter(m=>m.dept===d.key)})).filter(x=>x.mods.length);
     return `<aside class="side" id="eygSide">
       <div class="sbrand"><a href="${BASE}"><span class="mono">E<span class="y">y</span>G</span><span class="ctag">Core</span></a></div>
@@ -1047,7 +1051,7 @@ window.EYG = (function(){
     return `<div class="app">${sidebar(perfil,activeKey)}<main class="main"><div class="mbar"><button class="ham" onclick="document.getElementById('eygSide').classList.toggle('open')">☰</button><h1>${esc(title)}</h1></div><div class="mbody">${main}</div></main><div class="side-scrim" onclick="document.getElementById('eygSide').classList.remove('open')"></div></div>`;
   }
   function homeMain(perfil){
-    const vis = MODULOS.filter(m=>puedeVer(m,perfil));
+    const vis = MODULOS.filter(m=>enMenu(m,perfil));
     const grupos = DEPTS.map(d=>({d, mods:vis.filter(m=>m.dept===d.key)})).filter(x=>x.mods.length);
     const nombre = (perfil.nombre||perfil.email||"").split(" ")[0];
     return `<div class="hero"><h1>Hola, ${esc(nombre)} 👋</h1><p>Tus herramientas de Droguería EyG, conectadas en vivo a Odoo. Elegí un módulo del menú o de las tarjetas.</p></div>
@@ -3070,7 +3074,7 @@ window.EYG = (function(){
     return m>0 && Math.abs(m-c)<0.01;
   }
 
-  return { supa, rpc, rpcExacto, rpcHead, rpcReintentable, recalcularPreciosTodo, gate, VENTA_REAL, CAT_OCULTAS, SIN_OCULTAS, TRI_PARTNERS, TRI_CUENTA, TRI_DOM_FACT, TRI_DOM_PED, TRI_COLOR, tasasVenta, vendeExento, costoEfectivo, costoEsManual, BASE, abs, r2, money, r4, pct, pctDe, pctIn, totalesOdoo, esc, hace, argToday, argParts, argNowFrac, huella, esSuper, session, perfil, login, logout, requireAuth, guard, showLogin, showChangePwd, markPwdChanged, gateMsg, topbar, DEPTS, MODULOS, puedeVer, T, sidebar, layout, homeMain, rail, railActiveKey, cardOfertasSemana, ofStockMap, ofAgotada, ofPids, debounce, repintar, buscador, BUSCA_MS, presenciaPing, startPresencia, cacheOdoo, cacheOlvidar,
+  return { supa, rpc, rpcExacto, rpcHead, rpcReintentable, recalcularPreciosTodo, gate, VENTA_REAL, CAT_OCULTAS, SIN_OCULTAS, TRI_PARTNERS, TRI_CUENTA, TRI_DOM_FACT, TRI_DOM_PED, TRI_COLOR, tasasVenta, vendeExento, costoEfectivo, costoEsManual, BASE, abs, r2, money, r4, pct, pctDe, pctIn, totalesOdoo, esc, hace, argToday, argParts, argNowFrac, huella, esSuper, session, perfil, login, logout, requireAuth, guard, showLogin, showChangePwd, markPwdChanged, gateMsg, topbar, DEPTS, MODULOS, puedeVer, enMenu, T, sidebar, layout, homeMain, rail, railActiveKey, cardOfertasSemana, ofStockMap, ofAgotada, ofPids, debounce, repintar, buscador, BUSCA_MS, presenciaPing, startPresencia, cacheOdoo, cacheOlvidar,
     COMI_KEY, COMI_DEF, comisionesConfig, comisionesGuardar, metaDesde, minimoDeVenta, semanasDelMes, semanasDetalle, perfilDe, paqueteRige, reglasDe, tasasDe, moraIndice, moraResta,
     LEGAJO_DOCS, LEGAJO_TAG, LEGAJO_ESTADO_META, legajoParse, legajoMarker, evaluarLegajo, legajoEstado, legajoStyles, badgeLegajo,
     riesgoCartera, riesgoNivel, riesgoMotivo, badgeRiesgo, marcarRiesgo, sacarRiesgo, riesgoBCRA, RIESGO_TAG,

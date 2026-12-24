@@ -526,7 +526,7 @@ window.EYGHome = (function(){
   const cxSkel = t=>`<div class="cx-h"><h2>${t}</h2></div>${skel(3)}`;
 
   function quickHTML(){
-    const vis=EYG.MODULOS.filter(m=>EYG.puedeVer(m,P));
+    const vis=EYG.MODULOS.filter(m=>(EYG.enMenu||EYG.puedeVer)(m,P));
     if(!vis.length) return `<div class="nodata">Todavía no tenés módulos habilitados. Avisale al administrador.</div>`;
     return `<div class="qgrid">${vis.map(m=>{
       const dis=!m.ready, href=dis?"#":abs(m.path(P));

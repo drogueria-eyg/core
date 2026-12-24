@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Desempeño comercial · EyG Core</title>
+<title>Central de WhatsApp · EyG Core</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link id="v2-fuente-link" href="https://fonts.googleapis.com/css2?family=Exo+2:wght@400;500;600&display=swap" rel="stylesheet">
@@ -11,7 +11,10 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="../assets/core.js?v=140"></script>
 <style>
-  /* Desempeño comercial (24/12/2026): cómo trabaja cada comercial en SU WhatsApp
+  /* Central de WhatsApp (24/12/2026, antes «Desempeño comercial»): los WhatsApp de EyG
+     en un solo lugar para dirección. Pestaña «Números y conexión» = estado de cada
+     número en Meta + alta de números nuevos.
+     Desempeño: cómo trabaja cada comercial en SU WhatsApp
      (coexistencia, tablas wspc_*) cruzado con lo que vende en Odoo. Los números
      de WhatsApp los arma la función wspc_desempeno en Supabase (solo dirección);
      las ventas salen de Odoo (sale.order por vendedor). */
@@ -103,7 +106,7 @@ const MAIN = `<div class="dp">
   <div id="root"></div>
 </div>`;
 
-const ST = {p:null, numeros:[], sel:null, desde:null, hasta:null, tab:"resumen", D:null, V:null, equipo:null, chat:null, msgs:[], buscar:"", prodOrden:"chats"};
+const ST = {p:null, numeros:[], sel:null, desde:null, hasta:null, tab:"resumen", tabEq:"equipo", NUM:null, D:null, V:null, equipo:null, chat:null, msgs:[], buscar:"", prodOrden:"chats"};
 const esc = s=>EYG.esc(s==null?"":String(s));
 const $ = id=>document.getElementById(id);
 const fN = n=>(+n||0).toLocaleString("es-AR");
@@ -124,9 +127,9 @@ const fn = async body=>{ const {data,error}=await EYG.supa().functions.invoke("w
 
 EYG.requireAuth(["direccion"], async perfil=>{
   ST.p=perfil;
-  document.body.innerHTML = EYG.layout(perfil, "desempeno", MAIN, "Desempeño comercial");
+  document.body.innerHTML = EYG.layout(perfil, "desempeno", MAIN, "Central de WhatsApp");
   try{ ST.numeros=((await fn({accion:"numeros"})).numeros||[]).filter(n=>n.activo!==false); }catch(e){ $("estado").textContent="No pude leer los números: "+e.message; return; }
-  $("selCom").innerHTML=`<option value="">Todo el equipo (comparar)</option>`+ST.numeros.map(n=>`<option value="${esc(n.phone_id)}">${esc(n.comercial)}</option>`).join("");
+  $("selCom").innerHTML=`<option value="">Todos los números</option>`+ST.numeros.map(n=>`<option value="${esc(n.phone_id)}">${esc(n.comercial)}</option>`).join("");
   const q=new URLSearchParams(location.search);
   if(q.get("c")){ const n=ST.numeros.find(x=>x.comercial===q.get("c")||x.phone_id===q.get("c")); if(n) $("selCom").value=n.phone_id; }
   $("selCom").onchange=()=>{ ST.tab="resumen"; cargar(); };
@@ -153,6 +156,7 @@ async function cargar(){
   const yo=++corrida, ph=$("selCom").value;
   ST.sel=ST.numeros.find(n=>n.phone_id===ph)||null; ST.D=null; ST.V=null; ST.equipo=null; ST.chat=null;
   pintarTabs(); $("root").innerHTML=""; $("estado").textContent="Leyendo WhatsApp y ventas…";
+  if(!ST.sel && ST.tabEq==="numeros") pintar();
   try{
     if(!ST.sel){
       const filas=await Promise.all(ST.numeros.map(async n=>{
@@ -218,13 +222,20 @@ function cruzar(){
 const TABS=[["resumen","Resumen"],["dias","Día a día"],["horas","Horarios"],["productos","Productos ofrecidos"],["ventas","Ventas"],["chats","Chats"]];
 function pintarTabs(){
   const t=$("tabs");
-  if(!ST.sel){ t.innerHTML=""; return; }
+  if(!ST.sel){
+    t.innerHTML=[["equipo","Comparar equipo"],["numeros","Números y conexión"]].map(([k,n])=>`<button data-t="${k}" class="${ST.tabEq===k?"on":""}">${n}</button>`).join("");
+    t.querySelectorAll("button").forEach(b=>b.onclick=()=>{ ST.tabEq=b.dataset.t; pintarTabs(); pintar(); });
+    return;
+  }
   t.innerHTML=TABS.map(([k,n])=>`<button data-t="${k}" class="${ST.tab===k?"on":""}">${n}</button>`).join("");
   t.querySelectorAll("button").forEach(b=>b.onclick=()=>{ ST.tab=b.dataset.t; pintarTabs(); pintar(); });
 }
 function pintar(){
   const r=$("root");
-  if(!ST.sel){ r.innerHTML=equipoHtml(); enganchesEquipo(); return; }
+  if(!ST.sel){
+    if(ST.tabEq==="numeros"){ r.innerHTML=numerosHtml(); enganchesNumeros(); if(!ST.NUM) cargarNumeros(); return; }
+    r.innerHTML=equipoHtml(); enganchesEquipo(); return;
+  }
   if(!ST.D) return;
   const f={resumen:resumenHtml,dias:diasHtml,horas:horasHtml,productos:productosHtml,ventas:ventasHtml,chats:chatsHtml}[ST.tab];
   r.innerHTML=f(); enganches();
@@ -409,6 +420,86 @@ function enganches(){
   if($("items")) engancharItems();
 }
 
+/* ------------------------------------------------------------ números y conexión
+   Estado de cada número en Meta (calidad, límite diario, nombre visible y su
+   revisión, cuenta, medio de pago, si puede mandar mensajes) + último movimiento
+   en el Core + alta de un número nuevo. Lee la acción «waba» del webhook (solo
+   lectura) una vez por cuenta. */
+const CAL={GREEN:["Alta","ok"],YELLOW:["Media",""],RED:["Baja","mal"],UNKNOWN:["Sin calificar todavía",""]};
+const TIER={TIER_50:"50",TIER_250:"250",TIER_1K:"1.000",TIER_2K:"2.000",TIER_10K:"10.000",TIER_100K:"100.000",TIER_UNLIMITED:"sin límite"};
+const NOMBRE_EST={APPROVED:"aprobado",PENDING_REVIEW:"en revisión de Meta",DECLINED:"rechazado",EXPIRED:"vencido",AVAILABLE_WITHOUT_REVIEW:"aprobado",NONE:"",};
+const haceTxt=t=>{ if(!t) return "—"; const m=(Date.now()-new Date(t))/60000; return m<1?"recién":m<60?`hace ${Math.round(m)} min`:m<1440?`hace ${Math.round(m/60)} h`:`hace ${Math.round(m/1440)} días`; };
+async function cargarNumeros(){
+  ST.NUM={cargando:true};
+  try{
+    const nums=((await fn({accion:"numeros",calidad:true})).numeros||[]).filter(n=>n.activo!==false);
+    const wabas=[...new Set(nums.map(n=>n.waba_id).filter(Boolean))];
+    const diag={}; await Promise.all(wabas.map(async w=>{ try{ diag[w]=await fn({accion:"waba",waba:w}); }catch(e){ diag[w]={error:e.message}; } }));
+    const sb=EYG.supa(), hoy0=iso(new Date())+"T03:00:00Z";
+    const filas=await Promise.all(nums.map(async n=>{
+      const d=diag[n.waba_id]||{}, ph=String(n.phone_id);
+      const meta=((d.numeros&&d.numeros.data)||[]).find(x=>String(x.id)===ph)||{};
+      const salud=((d.salud_numeros&&d.salud_numeros.data)||[]).find(x=>String(x.id)===ph)||{};
+      const ult=async sen=>{ const {data}=await sb.from("wspc_mensajes").select("ts").eq("phone_id",ph).eq("sentido",sen).order("ts",{ascending:false}).limit(1); return data&&data[0]?data[0].ts:null; };
+      const [uin,uout,hoyc]=await Promise.all([ult("in"),ult("out"),
+        sb.from("wspc_mensajes").select("wamid",{count:"exact",head:true}).eq("phone_id",ph).gte("ts",hoy0).then(x=>x.count||0)]);
+      return {n,d,meta,salud,uin,uout,hoyc};
+    }));
+    ST.NUM={filas};
+  }catch(e){ ST.NUM={error:e.message}; }
+  if(!ST.sel && ST.tabEq==="numeros"){ $("root").innerHTML=numerosHtml(); enganchesNumeros(); }
+}
+function erroresSalud(h){ const out=[]; ((h&&h.entities)||[]).forEach(e=>(e.errors||[]).forEach(x=>out.push(x.error_description+(x.possible_solution?" — "+x.possible_solution:"")))); return [...new Set(out)]; }
+function numerosHtml(){
+  const N=ST.NUM;
+  if(!N||N.cargando) return `<div class="card muted">Consultando a Meta el estado de cada número…</div>`;
+  if(N.error) return `<div class="card mal">No se pudo leer el estado: ${esc(N.error)}</div>`;
+  const fila=(t,v,cls)=>`<tr><td class="muted">${t}</td><td class="${cls||""}">${v}</td></tr>`;
+  const tarjetas=N.filas.map(({n,d,meta,salud,uin,uout,hoyc})=>{
+    const cal=CAL[meta.quality_rating||n.calidad]||[meta.quality_rating||n.calidad||"—",""];
+    const tier=salud.messaging_limit_tier||n.tier;
+    const cta=d.cuenta||{}, sal=d.salud||{}, puede=(sal.health_status||{}).can_send_message;
+    const errs=erroresSalud(sal.health_status).concat(erroresSalud(salud.health_status));
+    const nom=meta.verified_name||n.nombre_visible||"—";
+    const nuevo=meta.new_name_status&&meta.new_name_status!=="NONE"&&meta.new_display_name?`<br><small class="muted">Cambio a «${esc(meta.new_display_name)}»: ${esc(NOMBRE_EST[meta.new_name_status]||meta.new_name_status)}</small>`:"";
+    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap">
+        <div><h3>${esc(n.comercial)}</h3><div class="sub">${esc(telLindo(n.telefono))} · conectado al Core ${n.alta?new Date(n.alta).toLocaleDateString("es-AR"):""}</div></div>
+        <div style="display:flex;gap:8px"><a class="adj" href="mi-whatsapp.html?num=${esc(n.phone_id)}">Abrir chats</a><a class="adj vercom" href="#" data-p="${esc(n.phone_id)}">Ver desempeño</a></div></div>
+      <table>${[
+        fila("Puede enviar mensajes", puede==="AVAILABLE"?"Sí":puede==="LIMITED"?"Con límites":puede==="BLOCKED"?"No, bloqueado":"—", puede==="AVAILABLE"?"ok":puede?"mal":""),
+        fila("Nombre que ven los clientes", esc(nom)+nuevo),
+        fila("Calidad según Meta", cal[0], cal[1]),
+        fila("Límite de clientes nuevos por día", tier?(TIER[tier]||esc(tier)):"—"),
+        fila("En el celular", meta.is_on_biz_app===false?"No (solo desde el Core)":"Sí, sigue en WhatsApp Business"),
+        fila("Cuenta de WhatsApp", cta.account_review_status==="APPROVED"?"Aprobada":esc(cta.account_review_status||"—"), cta.account_review_status==="APPROVED"?"ok":""),
+        fila("Medio de pago en Meta", sal.primary_funding_id?"Cargado":"Falta cargar una tarjeta (sin eso no salen plantillas ni difusiones)", sal.primary_funding_id?"ok":"mal"),
+        fila("Último mensaje recibido", haceTxt(uin)),
+        fila("Último mensaje enviado", haceTxt(uout)),
+        fila("Mensajes de hoy", fN(hoyc)),
+      ].join("")}</table>
+      ${errs.length?`<div class="nota mal" style="margin-top:8px">${errs.map(esc).join("<br>")}</div>`:""}</div>`;
+  }).join("");
+  return `<div class="dos">${tarjetas}</div>
+    <div class="card"><h3>Conectar un número nuevo</h3>
+      <div class="sub">Primero el alta en Meta con el celular de la comercial en la mano (código QR, que le aparece en su pantalla del Core). Meta crea una cuenta de WhatsApp con un identificador de 15 o 16 números: pegalo acá. El Core se fija de quién es el número en el equipo.</div>
+      <div class="barra"><input id="altaWaba" inputmode="numeric" placeholder="Identificador de la cuenta (WABA)" style="min-width:300px"><button class="adj" id="altaBtn">Conectar</button><span id="altaRes" class="nota"></span></div></div>
+    <div class="card nota">La línea principal de EyG, con el asistente que atiende a los clientes, sigue en la sección <a href="../comunicaciones/whatsapp.html">WhatsApp</a>. Acá están los números propios de cada comercial, que siguen funcionando en su celular.</div>`;
+}
+function enganchesNumeros(){
+  enganchesEquipo();
+  const b=$("altaBtn"); if(!b) return;
+  b.onclick=async()=>{ const waba=$("altaWaba").value.replace(/\D/g,""), res=$("altaRes");
+    if(!waba){ res.textContent="Falta el identificador."; return; }
+    b.disabled=true; res.textContent="Conectando…";
+    try{ const x=await fn({accion:"alta_numero",waba});
+      res.innerHTML=`<span class="ok">Listo: ${(x.numeros||[]).map(y=>esc(y.comercial)+" · "+esc(telLindo(y.telefono))).join(", ")}.</span>`;
+      ST.numeros=((await fn({accion:"numeros"})).numeros||[]).filter(n=>n.activo!==false);
+      $("selCom").innerHTML=`<option value="">Todos los números</option>`+ST.numeros.map(n=>`<option value="${esc(n.phone_id)}">${esc(n.comercial)}</option>`).join("");
+      ST.NUM=null; setTimeout(()=>cargar(),1200);
+    }catch(e){ res.innerHTML=`<span class="mal">${esc(e.message)}</span>`; b.disabled=false; }
+  };
+}
+
 /* ------------------------------------------------------------ equipo */
 function equipoHtml(){
   const E=ST.equipo||[]; if(!E.length) return "";
@@ -438,6 +529,7 @@ function equipoHtml(){
 }
 function enganchesEquipo(){
   document.querySelectorAll("a.vercom").forEach(a=>a.onclick=e=>{ e.preventDefault(); $("selCom").value=a.dataset.p; ST.tab="resumen"; cargar(); });
+  // en la vista de equipo las comparaciones se pintan cuando llegan; si estás en Números no se tocan
 }
 </script>
 </body>
