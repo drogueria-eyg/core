@@ -678,6 +678,14 @@ window.EYG = (function(){
       roles:["comercial","lider"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
       path:()=>"comercial/mi-whatsapp.html"},
+    /* Desempeño comercial (24/12/2026, pedido de Diego): cómo trabaja cada comercial
+       en SU WhatsApp (mensajes, horarios, tiempo activa, respuesta, productos que
+       ofrece, chats para leer) cruzado con lo que vende en Odoo. Los números de
+       WhatsApp los arma la función wspc_desempeno de Supabase, que solo responde a
+       admin y dirección. Solo dirección: incluye leer las conversaciones. */
+    {key:"desempeno", dept:"comercial", cat:"Comercial", ico:"📈", titulo:"Desempeño comercial",
+      desc:"Seguimiento de cada comercial por su WhatsApp: mensajes, horarios, tiempo activa, cuánto tarda en responder, qué productos ofrece, sus chats y las ventas que concreta.",
+      roles:["direccion"], ready:true, path:()=>"comercial/desempeno.html"},
     /* Plataformas: cómo nos va en los portales de compras de salud (Bionexo, y
        más adelante Portada Salud). Los dos números que manda el tablero miden
        cosas distintas y se arreglan al revés: la TASA DE RESPUESTA (renglones
