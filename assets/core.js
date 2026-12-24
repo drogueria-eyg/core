@@ -661,7 +661,8 @@ window.EYG = (function(){
        La config del bot es el parámetro eyg.wsp_bot (activo / números de prueba /
        conversaciones tomadas por el equipo). Para liberarlo: borrar la línea
        `pruebas` de acá y el {pruebas:…} del EYG.guard() de comunicaciones/whatsapp.html. */
-    {key:"whatsapp", dept:"comercial", cat:"Comercial", ico:"💬", titulo:"WhatsApp",
+    /* 24/12/2026 (Diego): se llamaba «WhatsApp»; es la línea principal de EyG con el bot. Renombrado para no confundirlo con la Central de WhatsApp (números de las comerciales). */
+    {key:"whatsapp", dept:"comercial", cat:"Comercial", ico:"🤖", titulo:"Bot de WhatsApp",
       desc:"Los mensajes de los clientes: leelos y respondelos desde acá. Con el asistente que atiende consultas simples y te deriva lo importante — lo encendés y apagás vos.",
       roles:["comercial","lider"], ready:true,
       pruebas:["a3dfd1b309dd41ad2c8ae3562a8e00c09ae03f8dd8194b75eea5a3db5c003122"],
