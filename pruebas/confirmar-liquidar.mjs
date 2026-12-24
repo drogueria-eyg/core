@@ -130,16 +130,55 @@ probar(cuerpo().includes("domingo"), "avisa cuando se liquida un fin de semana")
 if (typeof window._lqResp === "function") window._lqResp(false);
 await t2;
 
-/* 8 · sin la facturación cargada NO pregunta ni calcula: avisa.
+/* 8 · sin la LISTA de comerciales no pregunta ni calcula: avisa, y ni molesta a Odoo.
    Así se congeló octubre vacío el 27/11/2026, en $0 y con cero comerciales. */
 EYG.argToday = () => "2026-11-30";
-if (F.COMI) F.COMI.monthly = {};
+let viajes = 0;
+EYG.rpc = async () => { viajes++; throw new Error("esta prueba no usa la red"); };
+if (F.COMI) { F.COMI.sellers = []; F.COMI.monthly = {}; }
 const t3 = F.lqLiquidar("2026-10");
 await new Promise(r => setTimeout(r, 0));
-probar(cuerpo().includes("sin ninguna comercial"),
-  "sin la facturación cargada avisa en vez de congelar un mes vacío");
+probar(cuerpo().includes("lista de comerciales"), "sin comerciales en pantalla avisa en vez de congelar un mes vacío");
 probar(!cuerpo().includes("_lqResp"), "y no pregunta: no hay nada que confirmar");
+probar(viajes === 0, "y ni le pregunta a Odoo: no hay a quién liquidar");
 await t3;
+
+/* 9 · la pantalla sin el mes pero Odoo CON facturación: se la pide y sigue.
+   Es la salida al paso ciego del 24/12/2026: el cartel decía "esperá a que cargue" y no había
+   forma de liquidar noviembre aunque Odoo tuviera el mes entero facturado. */
+if (F.COMI) { F.COMI.sellers = [{ uid: 18, name: "Natividad Sanchez" }]; F.COMI.monthly = {}; F.COMI.excl = []; }
+viajes = 0;
+EYG.rpc = async (model, method, args) => {   // facturas con datos, notas de crédito sin nada
+  viajes++;
+  const mt = ((args && args[0]) || []).find(d => Array.isArray(d) && d[0] === "move_id.move_type");
+  return (mt && mt[2] === "out_refund") ? [{ __count: 0, price_subtotal: 0 }]
+                                        : [{ __count: 123, price_subtotal: 96039953.49 }];
+};
+const t4 = F.lqLiquidar("2026-11");
+await new Promise(r => setTimeout(r, 30));
+probar(viajes > 0, "si la pantalla no tiene el mes, se lo pregunta a Odoo");
+probar(((F.COMI.monthly[18] || {})["2026-11"]) === 96039953.49, "y guarda el facturado neto que vino de Odoo");
+probar(cuerpo().includes("_lqResp"), "con los datos a la vista, PREGUNTA en vez de dejar sin salida");
+if (typeof window._lqResp === "function") window._lqResp(false);
+await t4;
+
+/* 10 · la pantalla sin el mes y Odoo TAMPOCO: ahí sí se corta, diciendo la verdad */
+if (F.COMI) F.COMI.monthly = {};
+EYG.rpc = async () => [{ __count: 0, price_subtotal: 0 }];
+const t5 = F.lqLiquidar("2026-11");
+await new Promise(r => setTimeout(r, 30));
+probar(cuerpo().includes("Odoo no tiene facturación"), "si Odoo tampoco tiene el mes, lo dice y no congela nada");
+probar(!cuerpo().includes("_lqResp"), "y tampoco pregunta");
+await t5;
+
+/* 11 · si la consulta a Odoo falla, el cartel muestra el motivo (no "esperá a que cargue") */
+if (F.COMI) F.COMI.monthly = {};
+EYG.rpc = async () => { throw new Error("sesión vencida"); };
+const t6 = F.lqLiquidar("2026-11");
+await new Promise(r => setTimeout(r, 30));
+probar(cuerpo().includes("sesión vencida"), "si la lectura falla, el aviso dice por qué");
+probar(!cuerpo().includes("_lqResp"), "y no pregunta");
+await t6;
 
 if (arranque) console.log("\n  (el arranque de la pantalla cortó en: " + arranque.message + " — esperable sin navegador real)");
 console.log("\n" + (fallas ? "⚠ " + fallas + " falla(s)" : "✓ la confirmación de Liquidar funciona sin depender del navegador"));
