@@ -138,7 +138,20 @@
   .rc-fila.cero{opacity:.65} .rc-fila.guardando{opacity:.5;pointer-events:none}
   .chip.rcr{background:var(--rob);color:var(--ro);font-weight:600} .chip.rcn{background:var(--nab);color:var(--na);font-weight:600}
   .rc-cam{padding:7px 12px;font-size:12.5px}
-  @media(max-width:760px){.rc-fila{grid-template-columns:46px minmax(0,1fr)} .rc-esp{grid-column:2;text-align:left} .rc-ctl,.rc-cam{grid-column:1/-1}}
+  /* conteo por lote (24/12/2026) */
+  .rc-ctl.lt{flex-direction:column;align-items:stretch;gap:6px;min-width:250px}
+  .rc-lt{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--g1)} .rc-lt b{color:var(--tx);font-weight:600}
+  .rc-ctl .rc-lt input{width:78px;font-size:17px;padding:5px}
+  .rc-lt.nv span{color:var(--pe2)}
+  .rc-bt{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+  .rc-al{padding:7px 10px;font-size:12px}
+  .rc-x{border:0;background:none;color:var(--g1);cursor:pointer;font-size:13px;padding:2px 4px}
+  .rc-alta{grid-column:2/-1;display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:flex-end;background:var(--sof);border-radius:10px;padding:8px}
+  .rc-alta input{font-family:inherit;font-size:14px;font-weight:500;border:2px solid var(--ln);border-radius:10px;padding:6px 8px;background:var(--bg,#fff);color:var(--tx)}
+  .rc-alta input:focus{outline:0;border-color:var(--pe2);box-shadow:0 0 0 4px rgba(42,110,90,.15)}
+  .rc-alta input[data-nl=lote]{width:150px;text-transform:uppercase}
+  .rc-alta small{flex-basis:100%;text-align:right;color:var(--g1);font-size:11px}
+  @media(max-width:760px){.rc-fila{grid-template-columns:46px minmax(0,1fr)} .rc-esp{grid-column:2;text-align:left} .rc-ctl,.rc-cam,.rc-alta{grid-column:1/-1} .rc-ctl.lt{min-width:0}}
   .det .vacio{padding:10px 0;color:var(--g1);font-size:13px}
   /* ---------- cuerpo ---------- */
   .dcols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:16px;align-items:start}
@@ -1141,7 +1154,7 @@ const nomR = x => (x.publicaciones[0] && x.publicaciones[0].titulo) || x.nombre;
 const fotoR = x => x.publicaciones.map(p=>p.foto).find(Boolean) || "";
 const horaSeg = iso => new Date(iso).toLocaleTimeString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
 const quien = e => esc(String(e||"").split("@")[0]);
-const REC = { R:null, borr:{}, timer:null, act:null, ocupado:false, ver:0 };
+const REC = { R:null, borr:{}, timer:null, act:null, ocupado:false, ver:0, nuevos:{}, alta:null };
 async function fnv(accion, extra){
   const s = await EYG.session();
   const r = await fetch(FNV, { method:"POST", headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+((s&&s.access_token)||"") }, body: JSON.stringify(Object.assign({accion}, extra||{})) });
@@ -1158,9 +1171,11 @@ async function recuento(){
     o.querySelector("#rcX").onclick = cerrarRC;
     o.addEventListener("click", rcClick);
     o.addEventListener("input", e=>{ const i = e.target.closest("[data-in]"); if(i) REC.borr[i.dataset.in] = i.value; });
-    o.addEventListener("keydown", e=>{ const i = e.target.closest("[data-in]"); if(i && e.key==="Enter"){ e.preventDefault(); contarRC(+i.dataset.in, i.value); } if(e.key==="Escape") cerrarRC(); });
+    o.addEventListener("keydown", e=>{ const i = e.target.closest("[data-in]"); if(i && e.key==="Enter"){ e.preventDefault(); guardarRC(parseInt(i.dataset.in)); }
+      const nl = e.target.closest("[data-nl]"); if(nl && e.key==="Enter"){ e.preventDefault(); altaLoteRC(REC.alta); }
+      if(e.key==="Escape"){ if(REC.alta){ REC.alta = null; pintarRC(); } else cerrarRC(); } });
   }
-  clearInterval(REC.timer); REC.timer = setInterval(()=>{ tickRC(); if(++REC.seg % 45 === 0 && !REC.ocupado) leerRC(); }, 1000); REC.seg = 0;
+  clearInterval(REC.timer); REC.timer = setInterval(()=>{ tickRC(); if(++REC.seg % 45 === 0 && !REC.ocupado && !REC.alta) leerRC(); }, 1000); REC.seg = 0;
   await leerRC();
 }
 function cerrarRC(){ clearInterval(REC.timer); const o = document.getElementById("rc"); if(o) o.remove(); cargar(); }
@@ -1222,12 +1237,11 @@ function pintarRC(){
         : l.estado==="ajustar" ? `<span class="chip rcn">${sg}${nfR(d)} · se ajusta al terminar</span>`
         : l.estado==="ajustado" ? `<span class="chip ok">ajustado ${sg}${nfR(d)}</span>`
         : `<span class="chip rcr">no se pudo ajustar: ${esc(l.error||"")}</span>`;
+      if(Array.isArray(l.lotes) && l.lotes.length) res += `<span class="rc-vd">por lote: ${l.lotes.map(z=>`${esc(z.lote)} ${nfR(z.contado)}`).join(" · ")}</span>`;
       if(l.ventas_durante) res += `<span class="rc-vd">${l.ventas_durante} ${pl(l.ventas_durante,"venta")} durante el recuento, ya consideradas</span>`;
     }
     const pedir = abierto && (!l || l.estado==="recontar" || REC.editar===pid);
-    const ctl = !abierto ? "" : pedir
-      ? `<div class="rc-ctl"><input type="number" inputmode="numeric" min="0" step="1" data-in="${pid}" placeholder="${l&&l.estado==="recontar"?"otra vez":""}" value="${esc(REC.borr[pid]??"")}"><button class="dz-btn" data-ok="${pid}">Guardar</button>${!l||l.estado!=="recontar"?`<button class="dz-btn pe" data-co="${pid}">✓ Coincide</button>`:""}</div>`
-      : `<button class="dz-btn rc-cam" data-ed="${pid}">Cambiar</button>`;
+    const ctl = !abierto ? "" : pedir ? ctlRC(x, l) : `<button class="dz-btn rc-cam" data-ed="${pid}">Cambiar</button>`;
     return `<div class="rc-fila ${l?("e-"+l.estado):""} ${x.esperado>0?"":"cero"}" data-p="${pid}">${f?`<div class="f" style="background-image:url('${esc(f)}')"></div>`:`<div class="f">📦</div>`}
       <div class="p"><b>${esc(nomR(x))}</b><small>${esc(x.codigo||"")}${lotes?" · "+lotes:""}</small>${res?`<div class="rc-res">${res}</div>`:""}</div>
       <div class="rc-esp"><div class="n">${nfR(x.esperado)}</div><div class="s">debería haber</div>${cuentaRC(x)}</div>${ctl}</div>`;
@@ -1251,9 +1265,15 @@ async function rcClick(e){
     catch(err){ aviso("No se pudo iniciar: "+err.message, true); }
     REC.ocupado = false; return leerRC();
   }
-  if(b.dataset.ok) return contarRC(+b.dataset.ok, (document.querySelector(`#rc [data-in="${b.dataset.ok}"]`)||{}).value);
+  if(b.dataset.ok) return guardarRC(+b.dataset.ok);
+  if(b.dataset.al){ REC.alta = +b.dataset.al; pintarRC(); const i = document.querySelector('#rc [data-nl="lote"]'); if(i) i.focus(); return; }
+  if(b.dataset.nla) return altaLoteRC(+b.dataset.nla);
+  if(b.dataset.nlx!=null){ REC.alta = null; pintarRC(); return; }
+  if(b.dataset.qn){ const [p,k] = b.dataset.qn.split("|"); (REC.nuevos[p]||[]).splice(+k,1); for(const c of Object.keys(REC.borr)) if(c.startsWith(p+"|n")) delete REC.borr[c]; pintarRC(); return; }
   if(b.dataset.co){ const x = R.productos.find(y=>y.product_id===+b.dataset.co); return contarRC(x.product_id, x.esperado); }
-  if(b.dataset.ed){ REC.editar = +b.dataset.ed; pintarRC(); const i = document.querySelector(`#rc [data-in="${b.dataset.ed}"]`); if(i) i.focus(); return; }
+  if(b.dataset.ed){ REC.editar = +b.dataset.ed; const x = R.productos.find(y=>y.product_id===+b.dataset.ed), ll = x && x.linea;
+    if(x && ll && Array.isArray(ll.lotes) && !REC.nuevos[x.product_id]) REC.nuevos[x.product_id] = ll.lotes.filter(z=>!z.lot_id || !x.lotes.some(y=>y.lot_id===z.lot_id)).map(z=>({lote:z.lote, vence:z.vence||null}));
+    pintarRC(); const i = document.querySelector(`#rc [data-in="${b.dataset.ed}"]`); if(i) i.focus(); return; }
   if(b.dataset.rc==="descartar"){
     const v = await preguntar("¿Descartar el recuento?", "Se cierra sin ajustar nada. Lo que contaste queda guardado como registro.", [["Seguir contando","no"],["Descartar","si"]]);
     if(v!=="si") return;
@@ -1272,7 +1292,8 @@ async function rcClick(e){
     const aj = ls.filter(l=>l.estado==="ajustar" || (sinRecontar && l.estado==="recontar"));
     const mas = aj.filter(l=>l.diferencia>0).reduce((a,l)=>a+Number(l.diferencia),0), menos = aj.filter(l=>l.diferencia<0).reduce((a,l)=>a-Number(l.diferencia),0);
     const sinContar = P.filter(x=>x.esperado>0 && !x.linea).length;
-    const v = await preguntar("¿Terminar el recuento?", (aj.length ? `Se ajustan ${aj.length} ${pl(aj.length,"producto")} (+${nfR(mas)} / −${nfR(menos)} unidades) en el depósito Vit y en Mercado Libre.` : "Todo lo contado coincide: no hay nada para ajustar.") + (sinContar ? ` Quedan ${sinContar} sin contar: no se tocan.` : ""), [["Terminar"+(aj.length?" y ajustar":""),"si"],["Seguir contando","no"]]);
+    const nLt = ls.filter(l=>Array.isArray(l.lotes) && l.lotes.length && (l.estado==="ok" || l.estado==="ajustar" || (sinRecontar && l.estado==="recontar"))).length;
+    const v = await preguntar("¿Terminar el recuento?", (aj.length ? `Se ajustan ${aj.length} ${pl(aj.length,"producto")} (+${nfR(mas)} / −${nfR(menos)} unidades) en el depósito Vit y en Mercado Libre.` : "Todo lo contado coincide: no hay nada para ajustar.") + (nLt ? ` Los lotes de ${nLt} ${pl(nLt,"producto")} contados por lote se acomodan en Odoo (se crean los que no existen).` : "") + (sinContar ? ` Quedan ${sinContar} sin contar: no se tocan.` : ""), [["Terminar"+(aj.length||nLt?" y ajustar":""),"si"],["Seguir contando","no"]]);
     if(v!=="si") return;
     REC.ocupado = true; b.disabled = true; b.textContent = "Ajustando…";
     try{
@@ -1284,7 +1305,53 @@ async function rcClick(e){
     REC.ocupado = false; REC.editar = null; return leerRC();
   }
 }
-async function contarRC(pid, val){
+/* CONTEO POR LOTE (24/12/2026, Diego). Martina encontraba cajas de un lote en 0 o que no estaba cargado y tenía que ir a
+   Odoo a mano. Si el producto tiene 2 lotes o más (o se agrega uno con «+ Lote»), se cuenta lote por lote; al terminar,
+   cada lote queda en Odoo como se contó (el lote se crea si no existe). Con un solo lote sigue siendo un casillero. */
+function ctlRC(x, l){
+  const pid = x.product_id, sis = (x.lotes||[]).filter(z=>z.lot_id), nv = REC.nuevos[pid] || [];
+  const porLote = !x.sin_odoo && (nv.length > 0 || sis.length > 1);
+  const coin = !l || l.estado!=="recontar" ? `<button class="dz-btn pe" data-co="${pid}">✓ Coincide</button>` : "";
+  const mas = x.sin_odoo ? "" : `<button class="dz-btn rc-al" data-al="${pid}" title="Encontraste cajas de un lote que no está en la lista">+ Lote</button>`;
+  const ph = l && l.estado==="recontar" ? "otra vez" : "";
+  const alta = REC.alta===pid ? `<div class="rc-alta"><input type="text" data-nl="lote" maxlength="40" placeholder="N.º de lote" autocomplete="off"><input type="date" data-nl="vence" title="Vencimiento"><button class="dz-btn pe" data-nla="${pid}">Agregar</button><button class="dz-btn" data-nlx="">Cancelar</button><small>Como figura en la caja. Si el lote ya existe en el sistema se usa ése.</small></div>` : "";
+  if(!porLote) return `<div class="rc-ctl lt"><div class="rc-bt"><input type="number" inputmode="numeric" min="0" step="1" data-in="${pid}" placeholder="${ph}" value="${esc(REC.borr[pid]??"")}"><button class="dz-btn" data-ok="${pid}">Guardar</button>${coin}${mas}</div></div>${alta}`;
+  const inp = k => `<input type="number" inputmode="numeric" min="0" step="1" data-in="${pid}|${k}" placeholder="${ph}" value="${esc(REC.borr[pid+"|"+k]??"")}">`;
+  return `<div class="rc-ctl lt">
+    ${sis.map(z=>`<label class="rc-lt"><span>lote <b>${esc(z.lote||"s/l")}</b>${z.vence?" · vence "+venceR(z.vence):""}</span>${inp(z.lot_id)}</label>`).join("")}
+    ${nv.map((z,i)=>`<label class="rc-lt nv"><span><button class="rc-x" data-qn="${pid}|${i}" title="Quitar este lote">✕</button>lote <b>${esc(z.lote)}</b> · nuevo${z.vence?" · vence "+venceR(z.vence):""}</span>${inp("n"+i)}</label>`).join("")}
+    <div class="rc-bt"><button class="dz-btn" data-ok="${pid}">Guardar</button>${coin}${mas}</div></div>${alta}`;
+}
+function altaLoteRC(pid){
+  const R = REC.R, x = R && R.productos.find(y=>y.product_id===pid); if(!x) return;
+  const lote = ((document.querySelector('#rc [data-nl="lote"]')||{}).value||"").trim().toUpperCase();
+  const vence = (document.querySelector('#rc [data-nl="vence"]')||{}).value || null;
+  if(!lote){ aviso("Escribí el número de lote", true); return; }
+  if((x.lotes||[]).some(z=>String(z.lote||"").toUpperCase()===lote) || (REC.nuevos[pid]||[]).some(z=>z.lote===lote)){ aviso("Ese lote ya está en la lista", true); return; }
+  // si tenía un solo casillero, lo escrito pasa al lote que ya estaba
+  const sis = (x.lotes||[]).filter(z=>z.lot_id);
+  if(sis.length===1 && !(REC.nuevos[pid]||[]).length && REC.borr[pid]!=null){ REC.borr[pid+"|"+sis[0].lot_id] = REC.borr[pid]; delete REC.borr[pid]; }
+  (REC.nuevos[pid] ||= []).push({ lote, vence });
+  REC.alta = null; pintarRC();
+  const i = document.querySelector(`#rc [data-in="${pid}|n${REC.nuevos[pid].length-1}"]`); if(i) i.focus();
+}
+function guardarRC(pid){
+  const R = REC.R, x = R && R.productos.find(y=>y.product_id===pid); if(!x) return;
+  const ins = [...document.querySelectorAll(`#rc [data-in^="${pid}|"]`)];
+  if(!ins.length) return contarRC(pid, (document.querySelector(`#rc [data-in="${pid}"]`)||{}).value);
+  const nv = REC.nuevos[pid] || [], lotes = [];
+  for(const i of ins){
+    const v = String(i.value||"").trim();
+    if(v===""){ aviso("Escribí lo contado en cada lote (0 si no hay)", true); i.focus(); return; }
+    const n = Number(v.replace(",","."));
+    if(!isFinite(n) || n<0 || Math.round(n)!==n){ aviso("Cantidad inválida", true); i.focus(); return; }
+    const k = i.dataset.in.split("|")[1];
+    if(k[0]==="n"){ const z = nv[+k.slice(1)]; if(z) lotes.push({ lote:z.lote, vence:z.vence||null, contado:n }); }
+    else { const z = x.lotes.find(y=>String(y.lot_id)===k); if(z) lotes.push({ lot_id:z.lot_id, lote:z.lote, vence:z.vence||null, contado:n }); }
+  }
+  return contarRC(pid, lotes.reduce((a,z)=>a+z.contado,0), lotes);
+}
+async function contarRC(pid, val, lotes){
   const R = REC.R, rec = R && R.recuento; if(!rec || REC.ocupado) return;
   const n = Number(String(val??"").replace(",","."));
   if(String(val??"").trim()==="" || !isFinite(n) || n<0){ aviso("Escribí la cantidad que contaste", true); return; }
@@ -1292,11 +1359,11 @@ async function contarRC(pid, val){
   const fila = document.querySelector(`#rc [data-p="${pid}"]`); if(fila) fila.classList.add("guardando");
   try{
     REC.ver++;
-    const j = await fnv("vit_recuento_contar",{recuento_id:rec.id, product_id:pid, contado:n});
+    const j = await fnv("vit_recuento_contar", lotes ? {recuento_id:rec.id, product_id:pid, contado:n, lotes} : {recuento_id:rec.id, product_id:pid, contado:n});
     REC.ver++;
     const l = j.linea, x = R.productos.find(y=>y.product_id===pid);
     if(x){ x.linea = l; x.esperado = Number(l.esperado); x.stock = Number(l.stock_vit); x.sin_separar = Number(l.sin_separar); if(l.vendidos!=null) x.vendidos = Number(l.vendidos); if(l.leo!=null) x.leo = Number(l.leo); }
-    delete REC.borr[pid]; REC.editar = null;
+    delete REC.borr[pid]; for(const c of Object.keys(REC.borr)) if(c.startsWith(pid+"|")) delete REC.borr[c]; delete REC.nuevos[pid]; REC.editar = null;
     if(l.estado==="recontar") aviso(`Debería haber ${nfR(l.esperado)} y contaste ${nfR(l.contado)}: recontalo`, true);
     else if(l.estado==="ok") aviso("✓ Coincide");
     else aviso(`Diferencia ${l.diferencia>0?"+":""}${nfR(l.diferencia)}: se ajusta al terminar`);
