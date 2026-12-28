@@ -71,7 +71,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="../assets/core.js?v=141"></script>
-<script src="medycin.js?v=4"></script>
+<script src="medycin.js?v=5"></script>
 <script>
 "use strict";
 const ROLES_OK = ["admin", "direccion"];
@@ -96,7 +96,6 @@ const pesos = v => v == null ? "—" : "$ " + Math.round(v).toLocaleString("es-A
 const entero = n => Math.max(0, Math.floor(Number(n) || 0));
 const telefono = t => { t = String(t || ""); const m = t.match(/^549(\d{3})(\d{3})(\d{4})$/); return m ? `${m[1]} ${m[2]}-${m[3]}` : t; };
 const cajasTxt = n => `${n} ${n == 1 ? "caja" : "cajas"}`;
-const DIAS_COMPROMISO = 10;
 // Envío a domicilio dentro de Rosario (Diego, 23/12/26; lo mismo está en medicyn_wsp_config.envio para Medy).
 const ENVIO = {gratis_desde: 50000, costo: 5000, partes_desde: 200000};
 
@@ -164,24 +163,7 @@ const costoRepo = p => { const cs = DROGUERIAS.map(d => esperado(p, d.id).costo)
 const margenDe = (it, p, costo) => costo == null || !(p.pvp > 0) ? null : cajasDe(it, p) * (p.pvp - costo);
 
 // Stock disponible y en camino, en vivo desde Odoo (por variante de producto = id del catálogo).
-async function stockVivo(ids){
-  S.stk = {}; S.camino = {};
-  if (!ids.length) return;
-  const corte = new Date(Date.now() - DIAS_COMPROMISO * 864e5).toISOString().slice(0, 10);
-  const [prods, ventas, compras] = await Promise.all([
-    odoo("product.product", "read", [ids, ["qty_available"]]),
-    odoo("sale.order.line", "read_group", [[["product_id", "in", ids], ["order_id.state", "=", "sale"], ["order_id.delivery_status", "in", ["pending", "partial"]], ["order_id.date_order", ">=", corte]],
-      ["product_uom_qty:sum", "qty_delivered:sum"], ["product_id"]], {lazy: false}),
-    // En camino: sólo órdenes de los últimos 60 días (una vieja sin recibir es una orden abandonada, no mercadería que viene).
-    odoo("purchase.order.line", "search_read", [[["product_id", "in", ids], ["order_id.state", "in", ["purchase", "done"]], ["order_id.date_order", ">=", new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10)]]],
-      {fields: ["product_id", "product_qty", "qty_received", "partner_id", "order_id", "date_planned"], limit: 5000})]);
-  ids.forEach(id => { S.stk[id] = {fis: 0, comp: 0, disp: 0}; S.camino[id] = []; });
-  (prods || []).forEach(p => { if (S.stk[p.id]) S.stk[p.id].fis = +p.qty_available || 0; });
-  (ventas || []).forEach(r => { const id = r.product_id && r.product_id[0]; const c = (r.product_uom_qty || 0) - (r.qty_delivered || 0); if (S.stk[id] && c > 0) S.stk[id].comp += c; });
-  ids.forEach(id => { const s = S.stk[id]; s.disp = Math.round((s.fis - s.comp) * 100) / 100; });
-  (compras || []).forEach(l => { const id = l.product_id && l.product_id[0], f = (l.product_qty || 0) - (l.qty_received || 0);
-    if (S.camino[id] && f > 0) S.camino[id].push({n: f, prov: l.partner_id ? l.partner_id[1] : "", oc: l.order_id ? l.order_id[1] : "", llega: l.date_planned}); });
-}
+async function stockVivo(ids){ Object.assign(S, await MEDYCIN.stock(ids)); }
 // Qué descuento sobre PVP nos da cada droguería: por producto y por laboratorio (nuestras compras confirmadas).
 async function descuentos(){
   if (S.desc) return;

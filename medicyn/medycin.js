@@ -4,7 +4,7 @@
    assets/core.js (EYG) y medycin.css.
 
    MEDYCIN.encabezado(perfil, activa) → HTML del encabezado.
-     activa: "tablero" | "afiliados" | "medy" | "cronicos" | "compras" | "portal".
+     activa: "tablero" | "afiliados" | "medy" | "cronicos" | "entregas" | "compras" | "portal".
      También empieza a registrar el uso (medicyn_actividad_registrar): un "ingreso"
      cuando alguien vuelve después de 30 minutos sin usar el módulo, la pantalla
      que abre y, cada minuto mientras la tiene a la vista, que sigue conectado.
@@ -21,6 +21,7 @@ window.MEDYCIN = (function(){
     {k: "afiliados", t: "Afiliados", href: "afiliados.html", roles: ["admin", "direccion", "medycin"]},
     {k: "medy", t: "Asistente Medy", href: "medy.html", roles: ["admin", "direccion", "medycin"]},
     {k: "cronicos", t: "Crónicos · Anexo II C", href: "index.html", roles: ["admin", "direccion"]},
+    {k: "entregas", t: "Entregas", href: "entregas.html", roles: ["admin", "direccion"]},
     {k: "compras", t: "Compras", href: "compras.html", roles: ["admin", "direccion"]},
     {k: "portal", t: "Portal del afiliado", href: "portal.html", roles: ["admin", "direccion"]},
 
@@ -73,5 +74,29 @@ window.MEDYCIN = (function(){
     location.replace("ingreso.html");
   }
 
-  return {encabezado, salir, ficha, antesDeSalir: null};
+  /* Stock disponible (físico menos lo vendido sin entregar) y en camino, en vivo desde Odoo, por variante de
+     producto = id del catálogo. Lo usan Compras y Entregas. → {stk: {id: {fis, comp, disp}}, camino: {id: [{n, prov, oc, llega}]}} */
+  const DIAS_COMPROMISO = 10;
+  async function stock(ids){
+    const stk = {}, camino = {};
+    if (!ids.length) return {stk, camino};
+    const odoo = async (model, method, args, kw) => { const r = await EYG.rpc(model, method, args, kw || {}); return (r && r.result) || r || []; };
+    const corte = new Date(Date.now() - DIAS_COMPROMISO * 864e5).toISOString().slice(0, 10);
+    const [prods, ventas, compras] = await Promise.all([
+      odoo("product.product", "read", [ids, ["qty_available"]]),
+      odoo("sale.order.line", "read_group", [[["product_id", "in", ids], ["order_id.state", "=", "sale"], ["order_id.delivery_status", "in", ["pending", "partial"]], ["order_id.date_order", ">=", corte]],
+        ["product_uom_qty:sum", "qty_delivered:sum"], ["product_id"]], {lazy: false}),
+      // En camino: sólo órdenes de los últimos 60 días (una vieja sin recibir es una orden abandonada, no mercadería que viene).
+      odoo("purchase.order.line", "search_read", [[["product_id", "in", ids], ["order_id.state", "in", ["purchase", "done"]], ["order_id.date_order", ">=", new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10)]]],
+        {fields: ["product_id", "product_qty", "qty_received", "partner_id", "order_id", "date_planned"], limit: 5000})]);
+    ids.forEach(id => { stk[id] = {fis: 0, comp: 0, disp: 0}; camino[id] = []; });
+    (prods || []).forEach(p => { if (stk[p.id]) stk[p.id].fis = +p.qty_available || 0; });
+    (ventas || []).forEach(r => { const id = r.product_id && r.product_id[0]; const c = (r.product_uom_qty || 0) - (r.qty_delivered || 0); if (stk[id] && c > 0) stk[id].comp += c; });
+    ids.forEach(id => { const s = stk[id]; s.disp = Math.round((s.fis - s.comp) * 100) / 100; });
+    (compras || []).forEach(l => { const id = l.product_id && l.product_id[0], f = (l.product_qty || 0) - (l.qty_received || 0);
+      if (camino[id] && f > 0) camino[id].push({n: f, prov: l.partner_id ? l.partner_id[1] : "", oc: l.order_id ? l.order_id[1] : "", llega: l.date_planned}); });
+    return {stk, camino};
+  }
+
+  return {encabezado, salir, stock, ficha, antesDeSalir: null};
 })();

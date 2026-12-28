@@ -40,7 +40,11 @@ create or replace function public.medicyn_cot_pedidos() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.medicyn__medy_staff() then raise exception 'Sólo Administración o Dirección'; end if;
-  return coalesce((select jsonb_agg(to_jsonb(p) order by p.creado_en) from public.medicyn_cot_pedido p
+  return coalesce((select jsonb_agg(to_jsonb(p) || jsonb_build_object('items', (
+      -- Lo que ya se le entregó este mes (medicyn_entrega, pantalla Entregas) no se vuelve a pedir.
+      select coalesce(jsonb_agg(i order by n), '[]') from jsonb_array_elements(p.items) with ordinality x(i, n)
+       where not exists (select 1 from medicyn_entrega e where e.nro_afiliado = p.nro_afiliado and e.pres_clave = i ->> 'clave'
+                           and e.periodo = date_trunc('month', medicyn__hoy())))) order by p.creado_en) from public.medicyn_cot_pedido p
                     where p.estado in ('abierto', 'avisado')), '[]');
 end $$;
 
@@ -51,6 +55,13 @@ begin
   if p_estado not in ('abierto', 'avisado', 'entregado', 'anulado') then raise exception 'Estado inválido'; end if;
   update public.medicyn_cot_pedido set estado = p_estado, actualizado_por = public.medicyn__usuario(), actualizado_en = now() where id = p_id;
   if not found then raise exception 'No existe ese pedido'; end if;
+  if p_estado = 'entregado' then
+    insert into public.medicyn_entrega (periodo, nro_afiliado, pres_clave, fecha, por)
+    select distinct date_trunc('month', medicyn__hoy())::date, p.nro_afiliado, i ->> 'clave', medicyn__hoy(), public.medicyn__usuario()
+      from public.medicyn_cot_pedido p, jsonb_array_elements(p.items) i
+     where p.id = p_id and p.nro_afiliado is not null and i ->> 'clave' is not null
+    on conflict do nothing;
+  end if;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -74,7 +85,7 @@ create or replace function public.medicyn_cot_pedido_armar(p_tel text, p_nro tex
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_af record; v_items jsonb; v_id bigint; v_u text := public.medicyn__usuario(); v_falta text[];
 begin
-  if not public.medicyn__medy_staff() then raise exception 'Sólo Administración o Dirección'; end if;
+  if not public.medicyn__puede_cotizar() then raise exception 'Sólo Administración o Dirección'; end if;
   select a.nro_afiliado, a.apellido_nombres into v_af from medicyn_afiliado a where a.nro_afiliado = p_nro;
   if v_af.nro_afiliado is null then raise exception 'No existe el afiliado n.º %', p_nro; end if;
 

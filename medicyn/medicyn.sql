@@ -863,7 +863,7 @@ begin
                 when x.unidades > 0 and x.dosis_mensual > 0 then greatest(1, ceil(x.dosis_mensual / x.unidades - 0.15))::int end as envases from x
   )
   select jsonb_agg(jsonb_build_object(
-      'pres', coalesce(y.pres_texto, y.producto_texto), 'pres_ok', y.pres_clave is not null, 'droga', y.droga_texto,
+      'clave', y.pres_clave, 'pres', coalesce(y.pres_texto, y.producto_texto), 'pres_ok', y.pres_clave is not null, 'droga', y.droga_texto,
       'recetado', y.producto_texto, 'dosis', y.dosis_mensual, 'desde', y.fecha_desde, 'hasta', y.fecha_hasta,
       'vigente', y.fecha_hasta is null or y.fecha_hasta >= current_date,
       'cobertura', y.cobertura, 'cobertura_estado', y.cobertura_estado,
