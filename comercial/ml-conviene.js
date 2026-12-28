@@ -59,7 +59,7 @@ function cvDecidir(tipo, o){
 /* ---------- datos ---------- */
 async function cvTasas(){
   if(CV.tasas) return CV.tasas;
-  const hoy = hoyAR(), from = sumaDias(hoy,-30);
+  const hoy = hoyAR(), from = sumaDias(hoy,-21);   // 21 días: las retenciones se estabilizaron el 5/12/2026 (antes eran mucho más bajas)
   try{
     const [g, v] = await Promise.all([ fn("ganancias",{from,to:hoy}), fn("ventas",{from,to:hoy}) ]);
     const x = g.data||{}, F = +x.facturacion||0, L = (v.filas||[]).filter(z=>+z.neto>0 && +z.precio>0);
@@ -159,14 +159,14 @@ function cvPintar(){
   let hint = ""; if(nu){ try{ const c = costoItem(nu.item_id, new Date().toISOString()); if(c && c.unit>0) hint = `Hoy en Odoo: ${cvP(c.unit)} por publicación. <a class="clk" id="cvOdoo" style="cursor:pointer;color:var(--teal-deep);font-weight:700">Usar</a>`; CV.odoo = c && c.unit; }catch(e){} }
   b.innerHTML = `<div class="cvB"><input id="cvQ" placeholder="Nombre del producto, código de barras o link de la ficha de Mercado Libre" value="${esc(CV.q)}"><button class="btn pri" id="cvGo">Buscar</button></div><div id="cvRes"></div>
   ${!s ? "" : `<div class="cvG"><div class="card pad cvF">
-    <div class="cvS">${im?`<img src="${esc(im.replace(/^http:/,"https:"))}" alt="">`:""}<div><b>${esc(s.name)}</b><br>${s.id?`<a href="https://www.mercadolibre.com.ar/p/${esc(s.id)}" target="_blank" rel="noopener">Ver a cuánto se vende ↗</a>`:`<small style="margin:0">Fuera del catálogo</small>`}${nu?` · <span class="pill ok">ya lo publicamos a ${cvP(+nu.precio_venta)}</span>`:""}</div></div>
+    <div class="cvS">${im?`<img src="${esc(im.replace(/^http:/,"https:"))}" alt="">`:""}<div><b>${esc(s.name)}</b><br>${s.id?`<a href="https://www.mercadolibre.com.ar/p/${esc(s.id)}" target="_blank" rel="noopener">Ver a cuánto se vende ↗</a>`:`<small style="margin:0">Fuera del catálogo</small>`}${nu?` <span class="pill ok">ya lo publicamos a ${cvP(+nu.precio_venta)}</span>`:""}</div></div>
     <div class="d2"><div><label for="cvCosto">Costo por unidad, final</label><input id="cvCosto" data-k="costo" inputmode="decimal" placeholder="$" value="${esc(CV.costo)}"></div>
       <div><label for="cvUn">Unidades por publicación</label><input id="cvUn" data-k="un" inputmode="numeric" value="${esc(CV.un)}"></div></div>
     ${hint?`<small style="margin-top:-8px">${hint}</small>`:""}
     <div><label>Precio de venta</label><div class="cvSeg"><button data-m="estimar" class="${CV.modo==="estimar"?"on":""}">Que lo estime</button><button data-m="mio" class="${CV.modo==="mio"?"on":""}">Lo pongo yo</button></div></div>
     <div class="d2">${CV.modo==="mio"?`<div><label for="cvPrecio">Mi precio</label><input id="cvPrecio" data-k="precio" inputmode="decimal" placeholder="$" value="${esc(CV.precio)}"></div>`:`<div><label for="cvMeta">Margen que busco (%)</label><input id="cvMeta" data-k="meta" inputmode="decimal" placeholder="${P.meta}" value="${esc(CV.meta)}"></div>`}
       <div><label for="cvMer">El más barato en ML</label><input id="cvMer" data-k="mer" inputmode="decimal" placeholder="$" value="${esc(CV.mer)}"></div></div>
-    <small style="margin-top:-8px">${nu&&CV.mer?"Es el que hoy gana el catálogo, según la última foto de Competencia.":"Mercado Libre no deja leer el precio de otros en productos que no publicamos: abrí la ficha y copialo."}</small>
+    <small style="margin-top:-8px">${nu&&!CV.mer&&nu.ganador_item===nu.item_id?"Hoy el primer lugar del catálogo lo tenemos nosotros.":nu&&CV.mer?"Es el que hoy gana el catálogo, según la última foto de Competencia.":"Mercado Libre no deja leer el precio de otros en productos que no publicamos: abrí la ficha y copialo."}</small>
     <div><label>Paquete armado: peso y medidas</label><div class="d4"><input data-k="peso" inputmode="decimal" placeholder="kg" title="Peso en kilos, con la caja" value="${esc(CV.peso)}"><input data-k="al" inputmode="decimal" placeholder="alto cm" value="${esc(CV.al)}"><input data-k="an" inputmode="decimal" placeholder="ancho" value="${esc(CV.an)}"><input data-k="la" inputmode="decimal" placeholder="largo" value="${esc(CV.la)}"></div>
       <small>${CV.pesoDe==="propia"?"Son las de nuestra publicación.":CV.pesoDe==="ficha"?"El peso es el que figura en la ficha de ML, sin embalaje: corregilo con el del paquete armado.":"De esto depende el envío: cargá kilos y centímetros."}</small></div>
     <div><label for="cvCat">Categoría de Mercado Libre</label><select id="cvCat">${CV.cats.length?CV.cats.map(c=>`<option value="${esc(c.id)}" ${c.id===CV.cat?"selected":""}>${esc(c.n)}</option>`).join(""):`<option value="">Buscando…</option>`}</select>${CV.cats.length&&!CV.catFirme?`<small>Es la que sugiere ML por el nombre: revisá que sea la correcta.</small>`:""}</div>
@@ -205,7 +205,7 @@ async function cvSalida(){
   const R = { cl:cvDecidir("cl",o), pr:cvDecidir("pr",o) }, r = R[CV.tipo], c = r.c, nom = CV.tipo==="cl"?"Clásica":"Premium con 3 cuotas";
   if(!c){ box.innerHTML = `<div class="nota aviso">No hay un precio razonable que deje ${pctN(meta)} con ese costo.</div>`; return; }
   const T = { si:"Conviene", justo:"Conviene, pero justo", no:"No conviene", pierde:"No conviene: se pierde plata" };
-  const sinMer = !o.mer; let tit = T[r.v], cls = r.v, tx = `En ${nom}, vendiendo a <b>${cvP(c.p)}</b>${o.modo==="estimar"&&o.mer&&c.p===o.mer?" (igual que el más barato)":""} ${c.gan<0?"se pierden":"quedan"} <b>${cvP(Math.abs(c.gan))}</b> por venta: <b>${pctN(c.m)}</b> de margen.`;
+  const nuestro = CV.propia && CV.propia.ganador_item===CV.propia.item_id, sinMer = !o.mer && !nuestro; let tit = T[r.v], cls = r.v, tx = `En ${nom}, vendiendo a <b>${cvP(c.p)}</b>${o.modo==="estimar"&&o.mer&&c.p===o.mer?" (igual que el más barato)":""} ${c.gan<0?"se pierden":"quedan"} <b>${cvP(Math.abs(c.gan))}</b> por venta: <b>${pctN(c.m)}</b> de margen.`;
   if(r.caro){ tit = r.v==="si"||r.v==="justo" ? "Da margen, pero está más caro que el mercado" : tit; if(cls==="si") cls = "justo"; tx += ` El más barato está a ${cvP(o.mer)}.`; }
   else if(sinMer && (r.v==="si"||r.v==="justo")){ tit = r.v==="si" ? "Conviene si se vende a este precio" : "Justo, si se vende a este precio"; tx += ` Falta comparar: cargá el precio del más barato en Mercado Libre.`; }
   if(r.v==="no"||r.v==="pierde") tx += r.cMin>0 ? ` Para llegar al 10 % habría que conseguirlo a <b>${cvP(r.cMin/un)}</b> por unidad${r.pMin?` o venderlo a <b>${cvP(r.pMin)}</b>`:""}.` : ` A ese precio no da ni regalado.`;
@@ -223,7 +223,7 @@ async function cvSalida(){
       ${fila("Envío gratis","env","Lo paga el vendedor desde $33.000. Es el valor de ML para nuestra cuenta con ese peso y esas medidas")}
       ${fila("Percepción de IVA","iva","De la última factura cerrada de Mercado Libre. La cuenta no la recupera")}
       ${fila("Percepción de Ingresos Brutos","iibb","De la última factura cerrada de Mercado Libre")}
-      ${fila("Retención de Ingresos Brutos","ret","Promedio de las ventas liquidadas de los últimos 30 días; varía con la provincia del comprador")}
+      ${fila("Retención de Ingresos Brutos","ret","Promedio de las ventas liquidadas de los últimos 21 días; varía con la provincia del comprador")}
       ${fila("Adelanto del dinero","adel","2,98 % de lo que deposita ML por cobrar en el momento")}
       ${fila("Otros cargos de ML","sueltos","Cargos sueltos que ML factura aparte")}
       ${fila("Publicidad","pub","El porcentaje que cargaste")}
@@ -232,6 +232,6 @@ async function cvSalida(){
       ${tot("Ganancia", x=>`<span class="${x.gan<0?"neg":"pos"}">${cvP(x.gan)}<span class="pc">${pctN(x.m)}</span></span>`, "g")}
     </tbody></table></div>
     <div class="cvK"><div><span>Precio mínimo (10 %)</span><b>${cvP(r.pMin)}</b></div><div><span>Precio para ${pctN(meta)}</span><b>${cvP(r.pObj)}</b></div><div><span>Pagarlo como mucho</span><b>${r.cMin>0?cvP(r.cMin/un):"—"}</b><small>por unidad, para dejar 10 %</small></div><div><span>Precio de lista con 20 % off</span><b>${cvP(c.p/.8)}</b><small>con 25 %: ${cvP(c.p/.75)} · con 30 %: ${cvP(c.p/.7)}</small></div></div></div>
-    <p style="margin:10px 2px 0"><small>${tasas.medido?`Impuestos medidos en ${tasas.n} ventas de los últimos 30 días y la última factura cerrada. `:""}Publicidad de la cuenta en ese período: ${pctN(tasas.pub)} de lo vendido. No incluye devoluciones ni cancelaciones.</small></p>`;
+    <p style="margin:10px 2px 0"><small>${tasas.medido?`Impuestos medidos en ${tasas.n} ventas de los últimos 21 días y la última factura cerrada. `:""}Publicidad de la cuenta en ese período: ${pctN(tasas.pub)} de lo vendido. No incluye devoluciones ni cancelaciones.</small></p>`;
   box.querySelectorAll("[data-t]").forEach(h=>h.onclick = ()=>{ CV.tipo = h.dataset.t; cvSalida(); });
 }
