@@ -13,7 +13,7 @@
    - Adelanto del dinero: 2,98 % de lo que deposita ML (reporte «Dinero liberado», 18, 22 y 23/12/2026).
    Usa del módulo: D, fn, fnEyg, esc, pctN, paramsCuenta, costoItem. */
 const CV = { q:"", res:null, busc:false, err:"", sel:null, cats:[], cat:"", modo:"estimar", tipo:"cl",
-  costo:"", un:"1", peso:"", al:"", an:"", la:"", precio:"", mer:"", mer2:"", mer3:"", todas:false, busq:"", meta:"", pub:"", adel:true,
+  costo:"", un:"1", peso:"", al:"", an:"", la:"", precio:"", mer:"", mer2:"", mer3:"", todas:false, busq:"", quien:{}, refDe:"", refMsg:"", sueltas:null, meta:"", pub:"", adel:true,
   tar:{}, env:{}, tasas:null, propia:null, pesoDe:"" };
 const CV_ADELANTO = 2.98, CV_SUELTOS = 0.15;   // sueltos: lo que ML factura aparte y no es adelanto ni Full ($45.000 en diciembre)
 const CV_FIJO = [[.3,1330,2740,3320],[.5,1370,2760,3340],[1,1390,2780,3360],[1.5,1410,2800,3380],[2,1430,2820,3400],[3,1450,2860,3470],[4,1470,2910,3520],[5,1500,3040,3670],[8,1520,3130,3760],[10,1560,3180,3910],[13,1590,3220,4020],[15,1620,3280,4060],[20,1640,3320,4100],[25,1660,3380,4170],[30,1680,3410,4210],[40,1700,3440,4250],[50,1720,3460,4300],[60,1740,3480,4320],[70,1760,3510,4350],[80,1780,3530,4370],[90,1800,3560,4400],[100,1820,3580,4420],[120,1840,3600,4450],[140,1860,3620,4470],[160,1880,3650,4500],[180,1900,3680,4520],[1e9,1920,3700,4550]];
@@ -90,7 +90,7 @@ async function cvEnvio(){
 }
 /* ML ordena el catálogo a su manera (Pediasure 400 g de vainilla salía en el puesto 16): traemos hasta 150 fichas y las
    ordenamos nosotros por lo que se escribió. Los números (400, 850, 1.2) pesan más; «x», «de», «gr» no cuentan. */
-const CV_NADA = new Set("x de del la el los las en con por para y g gr grs gramo gramos kg ml cc u un unidad unidades lata latas".split(" "));
+const CV_NADA = new Set("x de del la el los las en con por para y g gr grs gramo gramos kg ml cc u un unidad unidades unid lata latas".split(" "));
 const cvPal = t => String(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/([a-z])(\d)/g,"$1 $2").replace(/(\d)([a-z])/g,"$1 $2").split(/[^a-z0-9]+/).filter(w=>w && !CV_NADA.has(w));
 function cvOrden(q, L){
   const Q = [...new Set(cvPal(q))], pack = /pack|combo|caja|\bx\s*\d+\s*(u|un|latas?)\b/i.test(q);
@@ -104,9 +104,50 @@ function cvOrden(q, L){
 }
 /* todas las publicaciones de ML (con y sin catálogo), de menor a mayor precio: la API no las deja leer, así que se abren en ML */
 const cvListado = () => "https://listado.mercadolibre.com.ar/"+String(CV.busq||(CV.sel&&CV.sel.name)||CV.q).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")+"_OrderId_PRICE_NoIndex_True";
+/* página de vendedores de la ficha: ahí está el 1.º, 2.º y 3.º */
+const cvLink = () => CV.sel && CV.sel.id ? "https://www.mercadolibre.com.ar/p/"+CV.sel.id+"/s" : cvListado();
+const cvEsPack = n => /\bpack\b|\bcombo\b|\bx\s*\d+\s*(u|un|unid|unidades|latas?)\b/i.test(n);
+/* PEGAR LA PÁGINA (28/12/2026). ML le niega a nuestra conexión los precios de otros vendedores (403), así que la página la abre
+   y la copia una persona (Ctrl+A, Ctrl+C) y acá se lee lo pegado: precio, vendedor y si es de catálogo (link /p/MLA…) o no. */
+function cvLeerPegado(html, texto){
+  const num = e => { const m = String(e.getAttribute("aria-label")||"").match(/([\d.]+)\s*pesos(?:.*?con\s+(\d+)\s+centavos)?/i); if(m) return +m[1].replace(/\./g,"") + (m[2]?+m[2]/100:0);
+    const x = String(e.textContent||"").replace(/\s+/g,"").match(/\$?([\d.]+)(?:,(\d\d))?/); return x ? +x[1].replace(/\./g,"") + (x[2]?+x[2]/100:0) : null; };
+  const D = html ? new DOMParser().parseFromString(html,"text/html") : null, F = [];
+  const precio = c => { const e = c.querySelector(".poly-price__current .andes-money-amount") || [...c.querySelectorAll(".andes-money-amount")].find(x=>!x.closest("s,del") && !/previous/.test(x.className) && !/antes/i.test(x.getAttribute("aria-label")||"") && !x.closest(".poly-price__installments")); return e ? num(e) : null; };
+  if(D){
+    for(const l of D.querySelectorAll("li.ui-search-layout__item")){ const a = l.querySelector("a.poly-component__title, .poly-component__title a, h3 a, h2 a"), p = precio(l); if(!a || !(p>0)) continue;
+      const h = a.getAttribute("href")||"", s = l.querySelector(".poly-component__seller"), im = l.querySelector("img.poly-component__picture");
+      F.push({ de:"listado", precio:p, titulo:a.textContent.trim(), quien:s?s.textContent.trim():"", cat:/\/p\/MLA\d+/.test(h), id:(h.match(/\/p\/(MLA\d+)/)||[])[1]||"", url:/^https:\/\/[a-z.]*mercadolibre\.com\.ar\//.test(h)?h.split("#")[0]:"", img:im&&/^https:/.test(im.getAttribute("src")||"")?im.getAttribute("src"):"" }); }
+    if(!F.length) for(const r of D.querySelectorAll(".ui-pdp-s-table__row")){ const p = precio(r); if(!(p>0)) continue;
+      const C = [...r.querySelectorAll(".ui-pdp-s-table__cell")], v = C.map(c=>[...c.querySelectorAll("a,button")].map(x=>x.textContent.trim()).find(x=>x && !/factura|fiscales|comprar|carrito|cuotas|pago|retir|llega|ver /i.test(x))).filter(Boolean)[0];
+      F.push({ de:"ficha", precio:p, titulo:"", quien:v||"", cat:true, id:"" }); }
+  }
+  /* sin formato: sólo la página de vendedores se puede leer con seguridad (un bloque por «Comprar ahora») */
+  if(!F.length && /Forma de entrega/i.test(texto||"")) for(const b of texto.split(/Forma de entrega/i)[1].split(/Comprar ahora/i).slice(0,-1)){
+    const P = [...b.split(/Pagá en|cuotas/i)[0].matchAll(/\$\s*(\d[\d.]*)(?:\s*,?\s*(\d\d)(?!\s*%|[\d.]))?/g)].map(m=>+m[1].replace(/\./g,"")+(m[2]?+m[2]/100:0)).filter(x=>x>0);
+    if(P.length) F.push({ de:"ficha", precio:Math.min(...P), titulo:"", quien:"", cat:true, id:"" }); }
+  return F;
+}
+/* del listado: sólo el mismo producto y tamaño, sin packs (salvo que se busquen) */
+function cvMismas(q, F){ return cvOrden(q, F.map(x=>({ name:x.titulo, attributes:[], x }))).filter(o=>o.justo && (cvEsPack(q) || !cvEsPack(o.p.name))).map(o=>o.p.x).sort((a,b)=>a.precio-b.precio); }
+function cvGuardarRef(k, F){ try{ localStorage.setItem("cvref:"+k, JSON.stringify({ t:Date.now(), F:F.map(x=>({precio:x.precio,quien:x.quien})) })); }catch(e){} }
+function cvPonerRef(F, de){ const T = F.slice(0,3), s = n => (Math.round(n*100)/100).toLocaleString("es-AR"); CV.mer = T[0]?s(T[0].precio):""; CV.mer2 = T[1]?s(T[1].precio):""; CV.mer3 = T[2]?s(T[2].precio):""; CV.quien = Object.fromEntries(T.map(x=>[x.precio,x.quien])); CV.refDe = de; }
+const cvFecha = t => new Date(t).toLocaleString("es-AR",{ day:"numeric", month:"numeric", hour:"2-digit", minute:"2-digit", hour12:false });
+function cvPegado(e){
+  if(!document.getElementById("cvTodo") || !e.clipboardData) return;
+  const h = e.clipboardData.getData("text/html")||"", x = e.clipboardData.getData("text/plain")||""; if(x.length<400) return;   // un precio suelto se pega normal
+  e.preventDefault(); let F = cvLeerPegado(h, x); CV.refMsg = "";
+  if(!F.length){ CV.refMsg = "No pude leer esa página. Tiene que ser la de vendedores o la del listado de Mercado Libre; si no, cargá los precios a mano."; return CV.sel ? cvPintar() : cvPintarRes(); }
+  if(!CV.sel){ const M = cvMismas(CV.busq||CV.q, F); CV.sueltas = M.slice(0,3); CV.refMsg = M.length ? "" : "En esa página no hay publicaciones que coincidan con «"+(CV.busq||CV.q)+"»."; return cvPintarRes(); }
+  if(F[0].de==="ficha"){ if(CV.sel.id && h && !h.includes(CV.sel.id)){ CV.refMsg = "Esa página es de otro producto: abrí la de esta ficha."; return cvPintar(); } }
+  else { F = cvMismas(CV.busq||CV.sel.name, F); if(!F.length){ CV.refMsg = "En ese listado no hay publicaciones del mismo producto y tamaño."; return cvPintar(); } }
+  F.sort((a,b)=>a.precio-b.precio);
+  for(const g of Object.values((CV.propia&&CV.propia.gana)||{})){ const i = F.findIndex(z=>Math.abs(z.precio-g.precio)<1); if(i>=0) F.splice(i,1); }   // la nuestra no compite con nosotros
+  const T = F.slice(0,3); cvPonerRef(T, "Leídos recién de la página de Mercado Libre."); cvGuardarRef(CV.sel.id||CV.sel.name, T); cvPintar();
+}
 const cvMers = () => [CV.mer,CV.mer2,CV.mer3].map(cvN).filter(x=>x>0).sort((a,b)=>a-b);
 async function cvBuscar(){
-  const q = CV.q.trim(); if(!q) return; CV.busc = true; CV.err = ""; CV.res = null; CV.todas = false; CV.busq = ""; cvPintarRes();
+  const q = CV.q.trim(); if(!q) return; CV.busc = true; CV.err = ""; CV.res = null; CV.todas = false; CV.busq = ""; CV.sueltas = null; CV.refMsg = ""; cvPintarRes();
   try{
     const cat = q.match(/\/p\/(MLA\d+)/i) || q.match(/^(MLA\d+)$/i); let L = [], justos = null;
     if(cat){ const r = await cvInv(["/products/"+cat[1].toUpperCase()]); if(r[0] && r[0].status===200) L = [r[0].body]; else CV.err = "Mercado Libre no reconoce esa ficha de catálogo."; }
@@ -118,14 +159,17 @@ async function cvBuscar(){
       if(!ean){ const O = cvOrden(q, L), J = O.filter(x=>x.justo); justos = J.length; L = (J.length ? J.concat(O.filter(x=>!x.justo).slice(0,12)) : O.slice(0,12)).map(x=>x.p); } }
     // cruce con lo nuestro: ¿ya lo publicamos?
     const ids = L.map(p=>p.id), nu = {};
-    if(ids.length){ const f = await EYG.supa().from("ml_competencia").select("item_id,catalogo,tipo,categoria,categoria_nombre,precio_venta,ganador_item,ganador_precio,estado,ts").in("catalogo",ids).order("ts",{ascending:false}).limit(400);
-      for(const x of (f.data||[])) if(!nu[x.catalogo] || (nu[x.catalogo].tipo!=="gold_special" && x.tipo==="gold_special" && x.ts===nu[x.catalogo].ts)) nu[x.catalogo] = x; }
+    if(ids.length){ const f = await EYG.supa().from("ml_competencia").select("item_id,catalogo,tipo,categoria,categoria_nombre,precio_venta,ganador_item,ganador_precio,precio_ganar,estado,ts").in("catalogo",ids).order("ts",{ascending:false}).limit(400);
+      for(const x of (f.data||[])) if(!nu[x.catalogo] || (nu[x.catalogo].tipo!=="gold_special" && x.tipo==="gold_special" && x.ts===nu[x.catalogo].ts)) nu[x.catalogo] = x;
+      for(const x of (f.data||[])) if(nu[x.catalogo]){ const G = nu[x.catalogo].gana ||= {}, k = x.tipo==="gold_pro"?"pr":"cl"; G[k] ||= { precio:+x.precio_venta, pide:+x.precio_ganar||0, primero:x.estado==="winning", fresco:Date.now()-new Date(x.ts)<2*864e5 }; } }
     CV.res = L.map(p=>({ p, nu:nu[p.id]||null })); CV.justos = justos;
   }catch(e){ CV.err = String(e.message||e); }
   CV.busc = false; cvPintarRes();
 }
 async function cvElegir(p, nu){
-  Object.assign(CV, { sel:p, propia:nu, res:null, cats:[], cat:"", peso:"", al:"", an:"", la:"", mer:"", mer2:"", mer3:"", pesoDe:"" }); cvPintar();
+  Object.assign(CV, { sel:p, propia:nu, res:null, cats:[], cat:"", peso:"", al:"", an:"", la:"", mer:"", mer2:"", mer3:"", quien:{}, refDe:"", refMsg:"", pesoDe:"" });
+  try{ const g = JSON.parse(localStorage.getItem("cvref:"+(p.id||p.name))||"null"); if(g && Date.now()-g.t<7*864e5) cvPonerRef(g.F, "Leídos de Mercado Libre el "+cvFecha(g.t)+". Volvé a pegar la página para actualizarlos."); }catch(e){}
+  cvPintar();
   const at = Object.fromEntries((p.attributes||[]).map(a=>[a.id,a.value_name])), g = t => { const m = String(t||"").replace(",",".").match(/([\d.]+)\s*(kg|g|ml|l|cc)\b/i); return m ? (+m[1])*(/^(kg|l)$/i.test(m[2])?1:.001) : null; };
   const uCat = parseInt(at.UNITS_PER_PACK)||1;
   const kg = g(at.WEIGHT) || (g(at.NET_WEIGHT)||g(at.UNIT_WEIGHT)||g(at.NET_VOLUME)||g(at.UNIT_VOLUME)||0)*uCat;
@@ -139,7 +183,7 @@ async function cvElegir(p, nu){
     CV.cats = C.filter((c,i)=>C.findIndex(z=>z.id===c.id)===i); CV.cat = CV.cats[0] ? CV.cats[0].id : "";
     CV.catFirme = !!nu || (CV.cats[0] && CV.cats[0].dom===p.domain_id);
     if(nu){
-      if(nu.ganador_precio && nu.ganador_item!==nu.item_id) CV.mer = String(Math.round(+nu.ganador_precio));
+      if(!CV.mer && nu.ganador_precio && nu.ganador_item!==nu.item_id) CV.mer = Math.round(+nu.ganador_precio).toLocaleString("es-AR");
       const b = r[1] && r[1].status===200 ? r[1].body : null, a = Object.fromEntries(((b&&b.attributes)||[]).map(x=>[x.id,parseFloat(x.value_name)]));
       if(a.SELLER_PACKAGE_WEIGHT){ CV.peso = String(a.SELLER_PACKAGE_WEIGHT/1000).replace(".",","); CV.al = String(a.SELLER_PACKAGE_HEIGHT||""); CV.an = String(a.SELLER_PACKAGE_WIDTH||""); CV.la = String(a.SELLER_PACKAGE_LENGTH||""); CV.pesoDe = "propia"; }
     }
@@ -152,7 +196,12 @@ const cvCSS = `
 .cvG{display:grid;grid-template-columns:minmax(320px,400px) minmax(0,1fr);gap:16px;align-items:start}
 .cvF{display:grid;gap:14px}.cvF label{display:block;font-size:12px;font-weight:700;color:var(--gris);margin-bottom:5px}
 .cvF input,.cvF select{font:inherit;font-size:14px;width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}
-.cvF .d2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cvF .d3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.cvF small a{color:var(--teal-deep);font-weight:700}.cvF .d4{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;gap:8px}
+.cvF .d2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cvF .d3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.cvPeg{margin-top:8px;padding:10px 12px;border:1px dashed var(--teal);border-radius:9px;font-size:12px;line-height:1.6;color:var(--gris)}.cvPeg a{color:var(--teal-deep);font-weight:700}.cvPeg kbd{font:inherit;font-weight:700;border:1px solid var(--line);border-radius:5px;padding:0 5px;background:var(--surface)}
+.cvPos{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.cvPos button{display:flex;flex-direction:column;align-items:stretch;font:inherit;text-align:left;border:1px solid var(--line);border-top:5px solid var(--gris2);border-radius:11px;padding:11px 13px;background:var(--surface);color:var(--ink);cursor:pointer}.cvPos button:hover{border-color:var(--teal)}.cvPos button.on{box-shadow:0 0 0 2px var(--teal)}.cvPos span{display:block;font-size:12px;font-weight:700;color:var(--gris)}.cvPos b{display:block;font-size:20px;margin:2px 0;font-variant-numeric:tabular-nums}.cvPos i{display:block;font-style:normal;font-size:13px;font-weight:700}.cvPos small{display:block;margin-top:5px;color:var(--gris2);font-size:11.5px;line-height:1.45}
+.cvPos .m-si{border-top-color:var(--ok)}.cvPos .m-si i{color:var(--ok)}.cvPos .m-justo{border-top-color:var(--warn)}.cvPos .m-justo i{color:var(--warn)}.cvPos .m-no,.cvPos .m-pierde{border-top-color:var(--bad)}.cvPos .m-no i,.cvPos .m-pierde i{color:var(--bad)}
+.cvEsc{position:relative;margin:18px 0 0;padding:34px 0 40px}.cvEsc .bar{display:flex;height:16px;border-radius:8px;overflow:hidden}.cvEsc .bar span{flex:1}.cvEsc .mk{position:absolute;transform:translateX(-50%);text-align:center;font-size:11.5px;font-weight:700;white-space:nowrap;line-height:1.25;color:var(--ink)}.cvEsc .mk em{display:block;font-style:normal;width:2px;background:var(--ink);margin:2px auto 0}.cvEsc .lo{color:var(--gris)}.cvEsc .lo em{background:var(--gris2);margin:0 auto 2px}
+.cvLey{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:11.5px;color:var(--gris)}.cvLey span{display:inline-flex;align-items:center;gap:6px}.cvLey span::before{content:"";width:11px;height:11px;border-radius:3px;background:var(--c)}
+.cvF small a{color:var(--teal-deep);font-weight:700}.cvF .d4{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;gap:8px}
 .cvF small,.cvR small{color:var(--gris2);font-size:11.5px;line-height:1.45}.cvF small{display:block;margin-top:5px}
 .cvF .chk{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;color:var(--ink);margin:0}.cvF .chk input{width:auto}
 .cvSeg{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}.cvSeg button{flex:1;font:inherit;font-size:13px;font-weight:700;padding:9px 6px;border:0;background:var(--surface);color:var(--gris);cursor:pointer}.cvSeg button.on{background:var(--teal);color:#fff}
@@ -171,7 +220,7 @@ const cvCSS = `
 @media (max-width:560px){.cvT td,.cvT th{padding:7px 5px}.cvT .pc{display:block;margin:0}.cvG .pad{padding:14px}.cvK{grid-template-columns:1fr 1fr}}`;
 function pintarConviene(cu){
   if(!document.getElementById("cvCSS")){ const s = document.createElement("style"); s.id = "cvCSS"; s.textContent = cvCSS; document.head.appendChild(s); }
-  cu.innerHTML = `<div id="cvTodo"></div>`; cvPintar(); cvTasas().then(cvSalida);
+  cu.innerHTML = `<div id="cvTodo"></div>`; if(!CV.pega){ CV.pega = true; document.addEventListener("paste", cvPegado); } cvPintar(); cvTasas().then(cvSalida);
 }
 function cvPintar(){
   const b = document.getElementById("cvTodo"); if(!b) return;
@@ -179,14 +228,15 @@ function cvPintar(){
   let hint = ""; if(nu){ try{ const c = costoItem(nu.item_id, new Date().toISOString()); if(c && c.unit>0) hint = `Hoy en Odoo: ${cvP(c.unit)} por publicación. <a class="clk" id="cvOdoo" style="cursor:pointer;color:var(--teal-deep);font-weight:700">Usar</a>`; CV.odoo = c && c.unit; }catch(e){} }
   b.innerHTML = `<div class="cvB"><input id="cvQ" placeholder="Nombre del producto, código de barras o link de la ficha de Mercado Libre" value="${esc(CV.q)}"><button class="btn pri" id="cvGo">Buscar</button></div><div id="cvRes"></div>
   ${!s ? "" : `<div class="cvG"><div class="card pad cvF">
-    <div class="cvS">${im?`<img src="${esc(im.replace(/^http:/,"https:"))}" alt="">`:""}<div><b>${esc(s.name)}</b><br>${s.id?`<a href="https://www.mercadolibre.com.ar/p/${esc(s.id)}" target="_blank" rel="noopener">Ver la ficha de catálogo ↗</a>`:`<small style="margin:0">Fuera del catálogo</small>`}${nu?` <span class="pill ok">ya lo publicamos a ${cvP(+nu.precio_venta)}</span>`:""}</div></div>
+    <div class="cvS">${im?`<img src="${esc(im.replace(/^http:/,"https:"))}" alt="">`:""}<div><b>${esc(s.name)}</b><br>${s.id?`<a href="https://www.mercadolibre.com.ar/p/${esc(s.id)}" target="_blank" rel="noopener">Ver la ficha de catálogo ↗</a>`:`<span class="pill warn">no es de catálogo</span>`}${nu?` <span class="pill ok">ya lo publicamos a ${cvP(+nu.precio_venta)}</span>`:""}</div></div>
     <div class="d2"><div><label for="cvCosto">Costo por unidad, final</label><input id="cvCosto" data-k="costo" inputmode="decimal" placeholder="$" value="${esc(CV.costo)}"></div>
       <div><label for="cvUn">Unidades por publicación</label><input id="cvUn" data-k="un" inputmode="numeric" value="${esc(CV.un)}"></div></div>
     ${hint?`<small style="margin-top:-8px">${hint}</small>`:""}
     <div><label>Precio de venta</label><div class="cvSeg"><button data-m="estimar" class="${CV.modo==="estimar"?"on":""}">Que lo estime</button><button data-m="mio" class="${CV.modo==="mio"?"on":""}">Lo pongo yo</button></div></div>
     <div>${CV.modo==="mio"?`<div><label for="cvPrecio">Mi precio</label><input id="cvPrecio" data-k="precio" inputmode="decimal" placeholder="$" value="${esc(CV.precio)}"></div>`:`<div><label for="cvMeta">Margen que busco (%)</label><input id="cvMeta" data-k="meta" inputmode="decimal" placeholder="${P.meta}" value="${esc(CV.meta)}"></div>`}</div>
     <div><label>Los 3 más baratos en ML</label><div class="d3">${["mer","mer2","mer3"].map((k,i)=>`<input data-k="${k}" inputmode="decimal" placeholder="$ ${i+1}.º" aria-label="${i+1}.º más barato" value="${esc(CV[k])}">`).join("")}</div>
-    <small><a href="${esc(cvListado())}" target="_blank" rel="noopener">Ver todas en ML ↗</a> Con y sin catálogo. ${nu&&!CV.mer&&nu.ganador_item===nu.item_id?"Hoy el primer lugar del catálogo lo tenemos nosotros.":nu&&CV.mer?"Es el que hoy gana el catálogo, según la última foto de Competencia.":"Mercado Libre no nos deja leerlos desde acá: copiá los del mismo producto y tamaño. Mirá toda la página: ML no las ordena del todo por precio."}</small></div>
+    ${CV.refMsg?`<small style="color:var(--bad);font-weight:700">${esc(CV.refMsg)}</small>`:""}<small>${CV.refDe?esc(CV.refDe)+" ":nu&&!CV.mer&&nu.ganador_item===nu.item_id?"Hoy el primer lugar del catálogo lo tenemos nosotros. ":nu&&CV.mer?"El 1.º sale de la última foto de Competencia. ":""}</small>
+    <div class="cvPeg"><b>Para completarlos solos:</b> <a href="${esc(cvLink())}" target="_blank" rel="noopener">${s.id?"abrí los vendedores de esta ficha":"abrí las publicaciones en ML"} ↗</a>, copiá toda la página (<kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>) y pegala acá (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</div></div>
     <div><label>Paquete armado: peso y medidas</label><div class="d4"><input data-k="peso" inputmode="decimal" placeholder="kg" title="Peso en kilos, con la caja" value="${esc(CV.peso)}"><input data-k="al" inputmode="decimal" placeholder="alto cm" value="${esc(CV.al)}"><input data-k="an" inputmode="decimal" placeholder="ancho" value="${esc(CV.an)}"><input data-k="la" inputmode="decimal" placeholder="largo" value="${esc(CV.la)}"></div>
       <small>${CV.pesoDe==="propia"?"Son las de nuestra publicación.":CV.pesoDe==="ficha"?"El peso es el que figura en la ficha de ML, sin embalaje: corregilo con el del paquete armado.":"De esto depende el envío: cargá kilos y centímetros."}</small></div>
     <div><label for="cvCat">Categoría de Mercado Libre</label><select id="cvCat">${CV.cats.length?CV.cats.map(c=>`<option value="${esc(c.id)}" ${c.id===CV.cat?"selected":""}>${esc(c.n)}</option>`).join(""):`<option value="">Buscando…</option>`}</select>${CV.cats.length&&!CV.catFirme?`<small>Es la que sugiere ML por el nombre: revisá que sea la correcta.</small>`:""}</div>
@@ -194,7 +244,7 @@ function cvPintar(){
   </div><div class="cvR" id="cvSal"></div></div>`}`;
   const $ = id => document.getElementById(id);
   $("cvQ").oninput = e=>{ CV.q = e.target.value; }; $("cvQ").onkeydown = e=>{ if(e.key==="Enter") cvBuscar(); }; $("cvGo").onclick = cvBuscar;
-  b.querySelectorAll("[data-k]").forEach(i=>i.oninput = ()=>{ CV[i.dataset.k] = i.value; if(["peso","al","an","la"].includes(i.dataset.k)) CV.pesoDe = "mano"; clearTimeout(CV.t); CV.t = setTimeout(cvSalida, 450); });
+  b.querySelectorAll("[data-k]").forEach(i=>i.oninput = ()=>{ CV[i.dataset.k] = i.value; if(["peso","al","an","la"].includes(i.dataset.k)) CV.pesoDe = "mano"; if(i.dataset.k.startsWith("mer")) CV.refDe = ""; clearTimeout(CV.t); CV.t = setTimeout(cvSalida, 450); });
   b.querySelectorAll("[data-m]").forEach(x=>x.onclick = ()=>{ CV.modo = x.dataset.m; cvPintar(); });
   if($("cvCat")) $("cvCat").onchange = e=>{ CV.cat = e.target.value; CV.catFirme = true; cvSalida(); };
   if($("cvAd")) $("cvAd").onchange = e=>{ CV.adel = e.target.checked; cvSalida(); };
@@ -205,10 +255,42 @@ function cvPintarRes(){
   const r = document.getElementById("cvRes"); if(!r) return;
   if(CV.busc){ r.innerHTML = `<p class="cargando">Buscando en el catálogo de Mercado Libre…</p>`; return; }
   const suelto = `<button class="btn" id="cvSin">Ninguna es: evaluar igual «${esc(CV.q.slice(0,60))}»</button>`;
-  r.innerHTML = (CV.err?`<div class="nota aviso">${esc(CV.err)}</div>`:"") + (CV.res ? (CV.res.length?(CV.justos===0?`<p class="ocultas">Ninguna ficha coincide del todo. Estas son las más parecidas.</p>`:"")+`<div class="cvL">${CV.res.map((x,i)=>CV.justos>0&&i>=CV.justos&&!CV.todas?"":`<button data-i="${i}">${x.p.pictures&&x.p.pictures[0]?`<img src="${esc(x.p.pictures[0].url.replace(/^http:/,"https:"))}" alt="" loading="lazy">`:""}<span>${esc(x.p.name)}${x.nu?`<br><span class="pill ok">ya lo publicamos</span>`:""}</span></button>`).join("")}</div>`:`<p class="ocultas">El catálogo de Mercado Libre no tiene resultados para esa búsqueda.</p>`)+`<div style="margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap">${CV.justos>0&&CV.res.length>CV.justos&&!CV.todas?`<button class="btn" id="cvMas">Ver ${CV.res.length-CV.justos} parecidas</button>`:""}${suelto}<a class="btn" href="${esc(cvListado())}" target="_blank" rel="noopener">Ver todas en Mercado Libre ↗</a></div>` : !CV.sel && !CV.err ? `<div class="vacio">Buscá un producto y cargá a cuánto lo conseguís. Te dice qué descuenta Mercado Libre, cuánto queda y si conviene traerlo.</div>` : "");
+  r.innerHTML = (CV.err?`<div class="nota aviso">${esc(CV.err)}</div>`:"") + (CV.res ? (CV.res.length?(CV.justos===0?`<p class="ocultas">Ninguna ficha de catálogo coincide con todo lo que escribiste. Estas son las más parecidas.</p>`:"")+`<div class="cvL">${CV.res.map((x,i)=>CV.justos>0&&i>=CV.justos&&!CV.todas?"":`<button data-i="${i}">${x.p.pictures&&x.p.pictures[0]?`<img src="${esc(x.p.pictures[0].url.replace(/^http:/,"https:"))}" alt="" loading="lazy">`:""}<span>${esc(x.p.name)}${x.nu?`<br><span class="pill ok">ya lo publicamos</span>`:""}</span></button>`).join("")}</div>`:`<p class="ocultas">El catálogo de Mercado Libre no tiene resultados para esa búsqueda.</p>`)+`<div style="margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap">${CV.justos>0&&CV.res.length>CV.justos&&!CV.todas?`<button class="btn" id="cvMas">Ver ${CV.res.length-CV.justos} parecidas</button>`:""}${suelto}</div>${CV.justos>0||(CV.justos==null&&CV.res.length)?"":cvFuera()}` : !CV.sel && !CV.err ? `<div class="vacio">Buscá un producto y cargá a cuánto lo conseguís. Te dice qué descuenta Mercado Libre, cuánto queda y si conviene traerlo.</div>` : "");
   r.querySelectorAll("[data-i]").forEach(b=>b.onclick = ()=>{ const x = CV.res[+b.dataset.i]; cvElegir(x.p, x.nu); });
+  r.querySelectorAll("[data-su]").forEach(b=>b.onclick = ()=>{ const T = CV.sueltas, x = T[+b.dataset.su]; cvElegir({ ...(x.id?{id:x.id}:{}), name:x.titulo, attributes:[], pictures:x.img?[{url:x.img}]:[] }, null); cvPonerRef(T, "Son las publicaciones más baratas que se leyeron de Mercado Libre."); cvGuardarRef(x.id||x.titulo, T); cvPintar(); });
   const mas = document.getElementById("cvMas"); if(mas) mas.onclick = ()=>{ CV.todas = true; cvPintarRes(); };
   const s = document.getElementById("cvSin"); if(s) s.onclick = ()=>cvElegir({ name:CV.q.trim(), attributes:[] }, null);
+}
+/* sólo cuando no hay ficha de catálogo: las publicaciones sueltas más baratas */
+function cvFuera(){
+  const S = CV.sueltas; return `<div class="card pad" style="margin-bottom:16px"><b>Publicaciones sueltas en Mercado Libre</b>${CV.refMsg?`<p style="margin:6px 0 0;font-size:12.5px;font-weight:700;color:var(--bad)">${esc(CV.refMsg)}</p>`:""}
+    ${S&&S.length?`<p class="ocultas" style="margin:4px 0 10px">Las ${S.length} más baratas del mismo producto. Elegí una para evaluar.</p><div class="cvL" style="margin:0">${S.map((x,i)=>`<button data-su="${i}">${x.img?`<img src="${esc(x.img)}" alt="" loading="lazy">`:""}<span>${esc(x.titulo)}<br><b>${cvP(x.precio)}</b>${x.quien?" · "+esc(x.quien):""}<br><span class="pill ${x.cat?"ok":"warn"}">${x.cat?"catálogo":"no es de catálogo"}</span></span></button>`).join("")}</div>`:""}
+    <div class="cvPeg"><b>${S&&S.length?"Para actualizarlas:":"Para ver las 3 más baratas:"}</b> <a href="${esc(cvListado())}" target="_blank" rel="noopener">abrí las publicaciones en ML ↗</a>, copiá toda la página (<kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>) y pegala acá (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</div></div>`;
+}
+/* a cuánto hay que vender para ganar o quedar 2.º o 3.º, y qué deja cada puesto */
+const cvDebajo = p => Math.floor((p-1)/10)*10;
+function cvPuestos(tipo, o){
+  const M = cvMers(), g = CV.propia && CV.propia.gana && CV.propia.gana[tipo], L = [], q = p => CV.quien[p] ? " · "+CV.quien[p] : "";
+  if(g && g.fresco && g.primero) L.push({ n:1, t:"Seguir 1.º", p:g.precio, d:"Hoy ganamos el catálogo a este precio" });
+  else if(g && g.fresco && g.pide>0) L.push({ n:1, t:"Ganar el 1.º", p:g.pide, d:"Es lo que pide Mercado Libre para ganar"+(M[0]?". El 1.º está a "+cvP(M[0]):"") });
+  else if(M[0]) L.push({ n:1, t:"Quedar 1.º", p:cvDebajo(M[0]), d:"Hoy el más barato: "+cvP(M[0])+q(M[0]) });
+  for(const i of [1,2]) if(M[i]) L.push({ n:i+1, t:"Quedar "+(i+1)+".º", p:cvDebajo(M[i]), d:"Hoy el "+(i+1)+".º: "+cvP(M[i])+q(M[i]) });
+  return L.filter(x=>x.p>0).map(x=>{ const c = cvCuenta(x.p,tipo,o); return { ...x, c, max:cvCostoMax(x.p,o.min,tipo,o), v:c.gan<0?"pierde":c.m<o.min-.05?"no":c.m<o.meta-.05?"justo":"si" }; });
+}
+function cvPosHTML(tipo, o, nom, un, r){
+  const L = cvPuestos(tipo,o), M = cvMers(); if(!L.length) return `<div class="card pad" style="margin-bottom:14px"><b>¿A cuánto hay que venderlo para ganar?</b><p class="ocultas" style="margin:4px 0 0">Falta el precio de los más baratos. Pegá la página de vendedores de Mercado Libre y se completa solo.</p></div>`;
+  const E = { si:"Conviene", justo:"Justo", no:"No llega al "+pctN(o.min), pierde:"Se pierde" }, bien = L.find(x=>x.v==="si"), ok = L.find(x=>x.v==="justo"), el = bien && (!ok || bien.n<=ok.n) ? bien : ok || bien;
+  const frase = el ? (el.n===1 ? `Se puede salir primero: a <b>${cvP(el.p)}</b> quedan <b>${cvP(el.c.gan)}</b> (${pctN(el.c.m)}).` : `Para el 1.º no da: habría que pagarlo hasta <b>${L[0].max>0?cvP(L[0].max/un):"$0"}</b>. El mejor puesto que deja margen es el <b>${el.n}.º</b>, a <b>${cvP(el.p)}</b> (${pctN(el.c.m)}).`)+(el.v==="justo"&&bien?` Con el margen que buscás, recién en el ${bien.n}.º.`:"")
+    : `Con ese costo ${L.length>1?"ningún puesto":"ese precio no"} llega al ${pctN(o.min)}. Para ${L[0].n===1?"ganar":"ese puesto"} hay que conseguirlo a <b>${L[0].max>0?cvP(L[0].max/un):"$0"}</b> por unidad o menos.`;
+  const P = L.map(x=>x.p).concat(M, [r.pMin,r.pObj].filter(Boolean)), a = Math.min(...P)*.9, b = Math.max(...P)*1.06, X = p => Math.max(3,Math.min(97,(p-a)/(b-a)*100)), N = 120;
+  const col = p => { const m = cvCuenta(p,tipo,o).m; return m<0?"var(--bad)":m<o.min-.05?"color-mix(in srgb,var(--bad) 45%,var(--surface))":m<o.meta-.05?"var(--warn)":"var(--ok)"; };
+  let ant = -99, alto = 0; const arriba = L.slice().sort((x,y)=>x.p-y.p).map(x=>{ const z = X(x.p); alto = z-ant<11 ? (alto?0:1) : 0; ant = z; return `<div class="mk" style="left:${z}%;bottom:${56}px"><span>${x.n}.º</span><em style="height:${alto?20:6}px"></em></div>`; }).join("");
+  const abajo = [[r.pMin,"Mínimo "+pctN(o.min)],[r.pObj,"Para "+pctN(o.meta)]].filter(x=>x[0]), junto = abajo.length>1 && Math.abs(X(abajo[0][0])-X(abajo[1][0]))<48;
+  return `<div class="card pad" style="margin-bottom:14px"><b>¿A cuánto hay que venderlo para ganar? · ${nom}</b><p style="margin:5px 0 12px;font-size:13.5px;line-height:1.55;color:var(--gris)">${frase}</p>
+    <div class="cvPos">${L.map(x=>`<button class="m-${x.v}${o.modo==="mio"&&o.precio===x.p?" on":""}" data-pp="${x.p}" title="Ver la cuenta completa a este precio"><span>${x.t}</span><b>${cvP(x.p)}</b><i>${E[x.v]}: ${cvP(x.c.gan)} · ${pctN(x.c.m)}</i><small>${esc(x.d)}<br>${x.max>0?"Pagándolo hasta "+cvP(x.max/un)+" deja "+pctN(o.min):"A ese precio no da ni regalado"}</small></button>`).join("")}</div>
+    <div class="cvEsc" role="img" aria-label="${esc(L.map(x=>x.t+" a "+cvP(x.p)+", margen "+pctN(x.c.m)).join("; "))}">${arriba}<div class="bar">${Array.from({length:N},(_,i)=>`<span style="background:${col(a+(b-a)*(i+.5)/N)}"></span>`).join("")}</div>${abajo.map((x,i)=>`<div class="mk lo" style="left:${Math.max(10,Math.min(90,X(x[0])))}%;top:50px"><em style="height:${junto&&i?20:6}px"></em><span>${x[1]}: ${cvP(x[0])}</span></div>`).join("")}</div>
+    <div class="cvLey"><span style="--c:var(--bad)">se pierde</span><span style="--c:color-mix(in srgb,var(--bad) 45%,var(--surface))">menos de ${pctN(o.min)}</span><span style="--c:var(--warn)">${pctN(o.min)} a ${pctN(o.meta)}</span><span style="--c:var(--ok)">${pctN(o.meta)} o más</span></div>
+    <p style="margin:10px 0 0"><small>${M.length<3?"Falta"+(M.length===2?" el 3.º":M.length===1?"n el 2.º y el 3.º":"n los precios de la competencia")+": pegá la página de vendedores. ":""}El puesto es por precio. Para dar el 1.º, Mercado Libre también mira envío, cuotas y reputación. Tocá un puesto para ver su cuenta completa abajo.</small></p></div>`;
 }
 let cvTurno = 0;
 async function cvSalida(){
@@ -232,8 +314,8 @@ async function cvSalida(){
   if(r.v==="no"||r.v==="pierde") tx += r.cMin>0 ? ` Para llegar al 10 % habría que conseguirlo a <b>${cvP(r.cMin/un)}</b> por unidad${r.pMin?` o venderlo a <b>${cvP(r.pMin)}</b>`:""}.` : ` A ese precio no da ni regalado.`;
   const fila = (n, k, h) => { if(!R.cl.c || !R.pr.c || !(R.cl.c[k]||R.pr.c[k])) return ""; return `<tr title="${esc(h||"")}"><td>${n}</td>${["cl","pr"].map(t=>`<td>${R[t].c[k]?"-"+cvP(R[t].c[k])+`<span class="pc">${pctN(R[t].c[k]/R[t].c.p*100)}</span>`:"—"}</td>`).join("")}</tr>`; };
   const tot = (n, f, cl) => `<tr class="${cl||""}"><td>${n}</td>${["cl","pr"].map(t=>`<td>${R[t].c?f(R[t].c):"—"}</td>`).join("")}</tr>`;
-  const M = cvMers(), iguala = M.length<2 ? "" : `<div class="card pad" style="margin-top:14px"><div class="tw"><table class="cvT"><thead><tr><th style="cursor:default">Si igualás a los más baratos (${nom})</th><th style="cursor:default">Precio</th><th style="cursor:default">Ganancia</th><th style="cursor:default">Margen</th></tr></thead><tbody>${M.map((p,i)=>{ const x = cvCuenta(p,CV.tipo,o), k = x.gan<0?"neg":"pos"; return `<tr><td>${i+1}.º más barato</td><td>${cvP(p)}</td><td><span class="${k}">${cvP(x.gan)}</span></td><td><span class="${k}">${pctN(x.m)}</span></td></tr>`; }).join("")}</tbody></table></div></div>`;
   box.innerHTML = `<div class="card cvV ${cls}"><h3>${tit}</h3><p>${tx}</p></div>
+    ${cvPosHTML(CV.tipo,o,nom,un,r)}
     ${r.zona?`<div class="nota aviso"><b>Ojo con ese precio.</b> A ${cvP(r.zona.p)} se gana más: ${cvP(r.zona.gan)} por venta. Apenas por encima ML cobra más de envío o de cargo fijo.</div>`:""}
     ${!med?`<div class="nota aviso">Faltan las medidas: el envío está calculado sólo por peso. Si el paquete es voluminoso, ML cobra más.</div>`:""}
     ${tasas.medido?"":`<div class="nota aviso">No pude leer las ventas del último mes: los impuestos son los medidos el 28/12/2026.</div>`}
@@ -254,7 +336,7 @@ async function cvSalida(){
       ${tot("Ganancia", x=>`<span class="${x.gan<0?"neg":"pos"}">${cvP(x.gan)}<span class="pc">${pctN(x.m)}</span></span>`, "g")}
     </tbody></table></div>
     <div class="cvK"><div><span>Precio mínimo (10 %)</span><b>${cvP(r.pMin)}</b></div><div><span>Precio para ${pctN(meta)}</span><b>${cvP(r.pObj)}</b></div><div><span>Pagarlo como mucho</span><b>${r.cMin>0?cvP(r.cMin/un):"—"}</b><small>por unidad, para dejar 10 %</small></div><div><span>Precio de lista con 20 % off</span><b>${cvP(c.p/.8)}</b><small>con 25 %: ${cvP(c.p/.75)} · con 30 %: ${cvP(c.p/.7)}</small></div></div></div>
-    ${iguala}
     <p style="margin:10px 2px 0"><small>${tasas.medido?`Impuestos medidos en ${tasas.n} ventas de los últimos 21 días y la última factura cerrada. `:""}Publicidad de la cuenta en ese período: ${pctN(tasas.pub)} de lo vendido. No incluye devoluciones ni cancelaciones.</small></p>`;
   box.querySelectorAll("[data-t]").forEach(h=>h.onclick = ()=>{ CV.tipo = h.dataset.t; cvSalida(); });
+  box.querySelectorAll("[data-pp]").forEach(h=>h.onclick = ()=>{ CV.modo = "mio"; CV.precio = String(h.dataset.pp).replace(".",","); cvPintar(); });
 }
