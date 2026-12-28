@@ -52,6 +52,7 @@
   .mini{border:1px solid var(--linea);background:#fff;border-radius:8px;padding:5px 9px;font-size:12.5px;font-weight:600;cursor:pointer;color:var(--ipam-osc);white-space:nowrap}
   .mini:hover{background:var(--suave)} .mini.ok{background:var(--okf);border-color:#9fd2b5;color:var(--okc)} .mini.no{background:var(--errf);border-color:#e7b7b7;color:var(--err)}
   .ing{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+  @media(min-width:1100px){td>.ing{flex-wrap:nowrap} table th:last-child{white-space:nowrap}}
   .enl{background:none;border:0;padding:0;color:var(--ipam);cursor:pointer;font-size:12.5px;text-decoration:underline;text-align:left}
   tr.det>td{background:var(--suave2);padding:8px 14px 12px 40px} tr.sel>td{background:#eef6fc}
   .masa{position:sticky;top:64px;z-index:20;background:#124d73;color:#fff;border-radius:11px;padding:8px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
@@ -90,6 +91,7 @@ function preguntar(titulo, texto, si){
   });
 }
 const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const cajasTxt = n => `${n} ${n == 1 ? "caja" : "cajas"}`;
 const corta = d => { if (!d) return ""; const [, m, dd] = String(d).slice(0, 10).split("-"); return `${+dd}/${+m}`; };
 const DIA = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
 const diaCorto = d => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return `${DIA[new Date(y, m - 1, dd).getDay()]} ${dd}/${m}`; };
@@ -151,11 +153,12 @@ function porMedicamento(){
       problemas: pend.filter(f => PROBLEMA.includes(f.situacion)).length, stock: stockDe(M.cat), camino: caminoDe(M.cat)});
   }).filter(M => M.pend.length);
 }
-const estadoDe = M => !M.marca ? "sin_fecha" : M.pend.some(f => f.situacion === "atrasado") ? "problema" : M.marca.estado === "ingreso" ? "listo" : M.marca.estado === "no" ? "problema" : M.problemas ? "problema" : "con_fecha";
+// Un medicamento puede estar en dos: con fecha, y para revisar por el afiliado que no llega a recibirlo.
+const es = (M, k) => k === "problema" ? M.problemas > 0 : k === "sin_fecha" ? !M.marca : k === "listo" ? !!M.marca && M.marca.estado === "ingreso" : !!M.marca && M.marca.estado === "fecha";
 const coincide = (t, q) => q.split(/\s+/).every(p => t.includes(p));
 function visibles(todos){
   const q = sinAcento(S.busca).trim();
-  return todos.filter(M => (!S.soloPedido || M.pedidos) && (!S.estado || estadoDe(M) === S.estado)
+  return todos.filter(M => (!S.soloPedido || M.pedidos) && (!S.estado || es(M, S.estado))
       && (!q || coincide(sinAcento([M.pres, M.prod, M.producto, ...M.pend.map(f => f.nombre + " " + f.nro)].join(" ")), q)))
     .sort((a, b) => (+!!b.pedidos - +!!a.pedidos) || String(a.vence || "9").localeCompare(String(b.vence || "9")) || a.pres.localeCompare(b.pres));
 }
@@ -214,7 +217,7 @@ function tarjetaAf(A){
 function pintar(){
   if (S.cargando) return;
   const foco = document.activeElement && document.activeElement.id === "busca" ? document.activeElement.selectionStart : null;
-  const todos = porMedicamento(), lista = visibles(todos), n = k => todos.filter(M => estadoDe(M) === k).length;
+  const todos = porMedicamento(), lista = visibles(todos), n = k => todos.filter(M => es(M, k)).length;
   const mes = S.hoy ? MESES[+S.hoy.slice(5, 7) - 1] : "", afs = S.vista === "af" ? afiliados() : [];
   const hayStock = todos.filter(M => !M.marca && S.stockHora && M.cat && M.stock >= M.cajas);
   const tj = (k, num, t) => `<button type="button" class="tj ${S.estado === k ? "on" : ""}" data-estado="${k}"><b>${num}</b><small>${t}</small></button>`;
@@ -223,7 +226,7 @@ function pintar(){
       <b>${S.ultimo ? `Lo último que puede ingresar este mes es el ${diaCorto(S.ultimo)}.` : `Este mes ya no quedan fechas de entrega: lo que ingrese ahora se marca en ${MESES[(+S.hoy.slice(5, 7)) % 12]}.`}</b></div></div>
       <span class="esp"></span><button class="btn" type="button" data-a="actualizar">Actualizar</button></div>
     ${S.error ? `<div class="error">${esc(S.error)}</div>` : ""}
-    <div class="tarjetas">${tj("", todos.length, `medicamentos por entregar a ${new Set(todos.flatMap(M => M.pend.map(f => f.nro))).size} afiliados`)}${tj("sin_fecha", n("sin_fecha"), "sin definir el ingreso")}${tj("con_fecha", n("con_fecha"), "con fecha de ingreso")}${tj("listo", n("listo"), "ingresaron: para entregar")}${tj("problema", n("problema"), "para revisar: no ingresan, atrasados o no alcanzan")}</div>
+    <div class="tarjetas">${tj("", todos.length, `medicamentos por entregar a ${new Set(todos.flatMap(M => M.pend.map(f => f.nro))).size} afiliados`)}${tj("sin_fecha", n("sin_fecha"), "sin definir el ingreso")}${tj("con_fecha", n("con_fecha"), "con fecha de ingreso")}${tj("listo", n("listo"), "ingresaron: para entregar")}${tj("problema", n("problema"), "para revisar: algún afiliado se queda sin entrega")}</div>
     <div class="barra"><div class="tabs" style="margin:0">${[["med", "Por medicamento"], ["af", "Por afiliado"]].map(([k, t]) => `<button type="button" class="${S.vista === k ? "on" : ""}" data-vista="${k}">${t}</button>`).join("")}</div>
       <input type="search" id="busca" placeholder="Buscar medicamento, marca, afiliado o n.º" value="${esc(S.busca)}">
       <label class="hora"><input type="checkbox" id="soloped" ${S.soloPedido ? "checked" : ""}> Sólo los que ya pidieron</label></div>
