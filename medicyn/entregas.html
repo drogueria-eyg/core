@@ -131,7 +131,7 @@ async function cargar(){
 // Stock y compras en camino de nuestra marca (y su ficha gemela de Odoo, "T/A" o "DUP"). Llega después: la lista no espera.
 async function leerStock(){
   try {
-    const prods = await rpc("medicyn_compras_productos") || [];
+    const prods = S.prods = await rpc("medicyn_compras_productos") || [];
     const mias = new Set(S.filas.map(f => f.catalogo_id).filter(Boolean)); S.gem = {};
     prods.forEach(p => { if (p.gemela_de && mias.has(+p.gemela_de)) (S.gem[+p.gemela_de] = S.gem[+p.gemela_de] || new Set()).add(+p.id); });
     Object.assign(S, await MEDYCIN.stock([...new Set([...mias, ...Object.values(S.gem).flatMap(x => [...x])])]));
@@ -175,7 +175,7 @@ function filaMed(M){
   const oc = M.camino.filter(c => c.llega).sort((a, b) => a.llega.localeCompare(b.llega))[0], llega = oc && oc.llega.slice(0, 10);
   const usar = llega && !e && llega >= S.hoy && S.ultimo && llega <= S.ultimo ? ` · <button class="enl" type="button" data-a="fecha" data-f="${llega}">usar ${corta(llega)}</button>` : "";
   return `<tr data-k="${k}" class="${S.sel.has(M.clave) ? "sel" : ""}"><td><input type="checkbox" data-a="sel" ${S.sel.has(M.clave) ? "checked" : ""} aria-label="Elegir"></td>
-    <td><b>${esc(M.pres)}</b><small>${M.prod ? "entregamos " + esc(M.prod) : `autorizado como ${esc(M.producto)} · <span class="chip cbad">sin nuestra marca</span>`}</small></td>
+    <td><b>${esc(M.pres)}</b><small>${M.prod ? "entregamos " + esc(M.prod) : `autorizado como ${esc(M.producto)} · <span class="chip cbad">sin nuestra marca</span>`} · <button class="enl" type="button" data-a="otro">${M.prod ? "es otro producto" : "elegir producto"}</button></small></td>
     <td class="n"><b>${M.cajas}</b></td>
     <td><button class="enl" type="button" data-a="ver">${M.pend.length} ${M.pend.length == 1 ? "afiliado" : "afiliados"} ${ab ? "▴" : "▾"}</button>${M.pedidos ? `<small><span class="chip c40">${M.pedidos} ya ${M.pedidos == 1 ? "lo pidió" : "lo pidieron"}</span></small>` : ""}</td>
     <td class="hora">${corta(M.vence) || "—"}</td>
@@ -279,6 +279,7 @@ app.addEventListener("click", async e => {
     case "fecha": return marcar([k], "fecha", d.f);
     case "entregar": return entregar(nroDe(e), [k], true);
     case "desentregar": return entregar(nroDe(e), [k], false);
+    case "otro": return otroProducto(k);
     case "medy": return previa(nroDe(e));
     case "comprobante": return comprobante(nroDe(e));
     case "todo": {
@@ -300,6 +301,58 @@ app.addEventListener("change", e => {
   if (a === "cajas") return marcar([k], m.estado, m.fecha, +e.target.value || null);
 });
 app.addEventListener("input", e => { if (e.target.id === "busca") { S.busca = e.target.value; S.tope = 60; pintar(); } });
+
+/* El producto que ingresó no es el sugerido: se elige otro (misma droga, concentración y forma; si no está, se busca en el catálogo).
+   Queda como nuestra marca de esa presentación: es lo que muestran Compras, el portal, Medy y el comprobante. */
+async function otroProducto(k){
+  const M = porMedicamento().find(x => x.clave === k); if (!M) return;
+  const d = document.createElement("div"); d.className = "modal"; document.body.appendChild(d);
+  let lista = null, hallados = null, q = "", ingreso = !M.marca || M.marca.estado === "ingreso", stk = {}, ocupado = false;
+  const u = p => p.unidades ? "x" + p.unidades : "", autorizado = [...new Set(M.pend.map(f => f.producto))].join(" / ");
+  const fila = (p, fuera) => `<tr><td><b>${esc(p.nombre)}</b><small>${esc([p.codigo, p.lab, u(p)].filter(Boolean).join(" · "))}</small></td>
+    <td class="n">${stk[p.id] ? `<span class="chip ${stk[p.id].disp > 0 ? "cok" : "cgris"}">${stk[p.id].disp}</span>` : "—"}</td>
+    <td class="n">${+p.id === +M.cat ? '<span class="chip cok">el de ahora</span>' : `<button class="mini" type="button" data-id="${p.id}" ${fuera ? 'data-fuera="1"' : ""} ${ocupado ? "disabled" : ""}>Elegir</button>`}</td></tr>`;
+  const dib = () => {
+    d.innerHTML = `<div class="caja-m ancha"><h3>¿Qué producto es?</h3><p style="margin:0 0 8px">${esc(M.pres)} <small style="color:var(--gris)">· autorizado como ${esc(autorizado)}</small></p>
+      <label style="font-size:13.5px"><input type="checkbox" id="oi" ${ingreso ? "checked" : ""}> Marcar también que ya ingresó</label>
+      <div style="max-height:52vh;overflow:auto;margin:10px 0"><table><thead><tr><th>Misma droga, concentración y forma</th><th class="n">Stock</th><th></th></tr></thead><tbody>${lista ? lista.map(p => fila(p)).join("") || '<tr><td colspan="3">No hay otro producto igual en el catálogo.</td></tr>' : '<tr><td colspan="3">Buscando…</td></tr>'}</tbody>
+      ${hallados ? `<thead><tr><th colspan="3" style="padding-top:14px">Encontrados en el catálogo: controlá que sea la misma droga, concentración y forma</th></tr></thead><tbody>${hallados.map(p => fila(p, true)).join("") || '<tr><td colspan="3">No se encontró.</td></tr>'}</tbody>` : ""}</table></div>
+      <div style="display:flex;gap:8px"><input type="search" id="oq" value="${esc(q)}" placeholder="¿No está? Buscalo por nombre o código" style="flex:1;border:1px solid var(--linea);border-radius:8px;padding:7px 10px;font-size:13.5px"><button class="btn" type="button" data-r="buscar">Buscar</button></div>
+      <div class="acc" style="margin-top:12px"><button class="btn" type="button" data-r="cerrar">Cerrar</button></div></div>`;
+  };
+  const leer = async ids => { try { Object.assign(stk, (await MEDYCIN.stock(ids.filter(i => !stk[i]))).stk); } catch (e) {} };
+  const buscar = async () => {
+    q = d.querySelector("#oq").value.trim(); if (q.length < 3) return toast("Escribí al menos 3 letras", true);
+    try { const ya = new Set(lista.map(p => +p.id)); hallados = (await rpc("medicyn_buscar_catalogo", {q}) || []).filter(p => !ya.has(+p.id)).slice(0, 20); await leer(hallados.map(p => +p.id)); dib(); }
+    catch (e) { toast(e.message, true); }
+  };
+  d.addEventListener("input", e => { if (e.target.id === "oq") q = e.target.value; });
+  d.addEventListener("change", e => { if (e.target.id === "oi") ingreso = e.target.checked; });
+  d.addEventListener("keydown", e => { if (e.target.id === "oq" && e.key === "Enter") buscar(); });
+  d.addEventListener("click", async e => {
+    if (e.target === d) return d.remove();
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.r === "cerrar") return d.remove();
+    if (b.dataset.r === "buscar") return buscar();
+    const p = [...lista, ...(hallados || [])].find(x => +x.id === +b.dataset.id); if (!p || ocupado) return;
+    if (b.dataset.fuera && !await preguntar("Controlá antes de elegirlo", `Lo autorizado es ${M.pres}. El sistema no pudo confirmar que ${p.nombre} sea la misma droga, concentración y forma farmacéutica. ¿Lo controlaste y es lo mismo?`, "Sí, es lo mismo")) return;
+    ocupado = true; dib();
+    try {
+      await rpc("medicyn_ofrecer_lote", {p: [{clave: M.clave, texto: M.pres, catalogo_id: +p.id, nota: "Elegido a mano en Entregas"}], p_pisar: true});
+      const e0 = M.marca;
+      if (ingreso && !(e0 && e0.estado === "ingreso")) await rpc("medicyn_ingreso_marcar", {p_claves: [M.clave], p_estado: "ingreso", p_fecha: null, p_cajas: e0 && e0.cajas || null});
+      d.remove(); await cargar(); toast(`Listo: se entrega ${p.nombre}${ingreso ? ", y quedó marcado que ingresó" : ""}.`); leerStock();
+    } catch (x) { ocupado = false; dib(); toast(x.message, true); await cargar(); }
+  });
+  dib();
+  try { if (!S.prods) S.prods = await rpc("medicyn_compras_productos") || []; } catch (e) { d.remove(); return toast(e.message, true); }
+  const vistos = new Set(), aut = M.pend.map(f => f.unidades).filter(Boolean)[0] || 30;
+  const base = S.prods.filter(p => p.pres === k && (p.activo || p.anexo || +p.id === +M.cat) && !vistos.has(+p.id) && vistos.add(+p.id));
+  await leer(base.map(p => +p.id));
+  const disp = p => (stk[p.id] || {}).disp || 0;
+  lista = base.sort((a, b) => (+(+b.id === +M.cat) - +(+a.id === +M.cat)) || (+(disp(b) > 0) - +(disp(a) > 0)) || (Math.abs((a.unidades || 999) - aut) - Math.abs((b.unidades || 999) - aut)) || a.nombre.localeCompare(b.nombre));
+  if (d.isConnected) dib();
+}
 
 /* Comprobante de entrega para el afiliado (comprobante.js): se elige qué va, se ve cómo queda y al emitirlo toma número.
    No mueve stock ni marca entregado: eso va aparte. */
