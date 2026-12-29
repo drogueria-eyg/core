@@ -2587,6 +2587,8 @@ function pintarVit(cu){
   const valor = P.reduce((a,p)=>a+(+p.valor||0),0), unidades = P.reduce((a,p)=>a+(+p.stock_vit||0),0);
   const pend = (V.salidas||[]).filter(s=>s.estado!=="hecho" && s.estado!=="revertido");
   const difs = P.filter(p=>Math.abs(+p.diferencia||0)>0.0001);
+  /* canceladas con el paquete ya despachado (ml-vendra CANC_FUERA, 29/12/2026): no vuelven solas al stock */
+  const fuera = (V.salidas||[]).filter(s=>s.estado==="hecho" && String(s.error||"").startsWith("CANCELADA CON EL PAQUETE YA DESPACHADO"));
   const ult = cfg.ultima;
   cu.innerHTML = `
     <div class="card" style="padding:14px 16px;margin-bottom:14px">
@@ -2612,6 +2614,11 @@ function pintarVit(cu){
       <div class="tw"><table class="t"><thead><tr><th>Venta</th><th>Publicación</th><th>Producto</th><th class="n">Unidades</th><th>Estado</th></tr></thead><tbody>
       ${pend.map(s=>`<tr><td>${fh(s.fecha_venta)}<br><small>${esc(String(s.pack_key).replace(/^[po]/,""))}</small></td><td>${esc(s.item_id)}</td><td>${esc(nom[s.product_id]||("#"+s.product_id))}</td><td class="n">${s.cantidad}</td><td><span class="pill ${VIT_EST[s.estado][1]}">${VIT_EST[s.estado][0]}</span><br><small>${esc(s.error||"")}</small></td></tr>`).join("")}
       </tbody></table></div></div>` : ""}
+    ${fuera.length ? `<div class="card" style="padding:14px 16px;margin-bottom:14px;border-color:var(--warn)"><h3 style="margin:0 0 8px">Canceladas con el paquete en la calle (${fuera.length})</h3>
+      <p class="tbcS">El paquete ya había salido, así que no se suma solo al stock. Tocá el botón únicamente cuando lo tengas en la mano y en buen estado.</p>
+      <div class="tw"><table class="t"><thead><tr><th>Venta</th><th>Producto</th><th class="n">Unidades</th><th>Salió</th><th></th></tr></thead><tbody>
+      ${fuera.map(s=>`<tr><td>${fh(s.fecha_venta)}<br><small>${esc(String(s.pack_key).replace(/^[po]/,""))}</small></td><td>${esc(nom[s.product_id]||("#"+s.product_id))}</td><td class="n">${+s.cantidad}</td><td>${esc((/salió el ([\d/]+)/.exec(s.error)||[])[1]||"—")}</td><td><button class="btn" data-vvolvio="${s.id}">Volvió: sumar a Vit</button></td></tr>`).join("")}
+      </tbody></table></div></div>` : ""}
     <div class="card" style="padding:14px 16px;margin-bottom:14px"><h3 style="margin:0 0 8px">Stock y costo en Vit</h3>
       ${P.length ? `<div class="tw"><table class="t"><thead><tr><th>Producto</th><th>Lotes (vence)</th><th class="n">En Vit</th><th class="n">En la droguería</th><th class="n">Costo próxima unidad</th><th class="n">Valor</th></tr></thead><tbody>
       ${P.map(p=>`<tr><td>${esc(p.nombre)}<br><small style="color:var(--gris2)">${esc(p.codigo||"")}</small></td><td>${(p.lotes||[]).map(l=>`${esc(l.lote||"sin lote")} <small>(${l.vence?l.vence.split("-").reverse().join("/"):"—"})</small>: <b>${+l.q}</b>`).join("<br>")||"—"}</td><td class="n"><b>${+p.stock_vit}</b>${Math.abs(+p.diferencia||0)>0.0001?`<br><span class="pill bad" title="Lo que dice Odoo en Vit menos lo que tiene costo cargado">${p.diferencia>0?"+":""}${p.diferencia} sin capa de costo</span>`:""}</td><td class="n">${+p.stock_drogueria}</td><td class="n">${p.costo_proximo!=null?money(p.costo_proximo):"—"}</td><td class="n">${money(p.valor)}</td></tr>`).join("")}
@@ -2633,9 +2640,16 @@ function pintarVit(cu){
   const ya = document.getElementById("vitYa"); if(ya) ya.onclick = async()=>{ ya.disabled=true; ya.textContent="Descontando…"; try{ const r=await fn("vit_descontar"); await leerVit(); pintar(); if(r.ocupado) ventana("Descontar ahora","<p>Ya hay una vuelta en curso; en un minuto se ve el resultado.</p>"); }catch(e){ ventana("No se pudo descontar", `<p>${esc(e.message)}</p>`); ya.disabled=false; } };
   document.getElementById("vitOnOff").onclick = ()=>vitOnOffVentana(cfg.activo);
   cu.querySelectorAll("[data-vcosto]").forEach(b=>b.onclick=()=>vitCostoVentana(+b.dataset.vcosto));
+  cu.querySelectorAll("[data-vvolvio]").forEach(b=>b.onclick=()=>vitVolvioVentana(fuera.find(s=>String(s.id)===b.dataset.vvolvio), nom));
 }
 async function leerVit(){ try{ D.vit = await fn("vit_estado"); D.vitErr=null; }catch(e){ D.vitErr = String(e.message||e); } }
 
+function vitVolvioVentana(s, nom){
+  ventana("Volvió el paquete", `<p>Se suman <b>${+s.cantidad}</b> de ${esc(nom[s.product_id]||("#"+s.product_id))} al Depósito Vit, con su mismo lote, y Mercado Libre se actualiza.</p><p id="vvMsg" class="tbcS"></p><button class="btn pri" id="vvOk">Sumar a Vit</button>`);
+  document.getElementById("vvOk").onclick = async e=>{ const b=e.target; b.disabled=true; b.textContent="Sumando…";
+    try{ const r = await fn("vit_volvio",{ id:s.id }); await leerVit(); pintar(); ventana("Listo", `<p>Sumado al Depósito Vit.${(r.errores||[]).length?" Mercado Libre no se pudo actualizar todavía: "+esc(r.errores.join("; ")):""}</p>`); }
+    catch(err){ document.getElementById("vvMsg").textContent = "No se pudo: "+String(err.message||err); b.disabled=false; b.textContent="Sumar a Vit"; } };
+}
 function vitOnOffVentana(activo){
   ventana(activo ? "Apagar el descuento automático" : "Prender el descuento automático", activo
     ? `<p>Las ventas nuevas de ML dejan de descontarse de Vit. Lo ya descontado queda como está.</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="cerrarVentana()">Cancelar</button><button class="btn pri" id="vitOk">Apagar</button></div>`
