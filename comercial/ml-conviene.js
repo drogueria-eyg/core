@@ -161,7 +161,7 @@ async function cvBuscar(){
     const ids = L.map(p=>p.id), nu = {};
     if(ids.length){ const f = await EYG.supa().from("ml_competencia").select("item_id,catalogo,tipo,categoria,categoria_nombre,precio_venta,ganador_item,ganador_precio,precio_ganar,estado,ts").in("catalogo",ids).order("ts",{ascending:false}).limit(400);
       for(const x of (f.data||[])) if(!nu[x.catalogo] || (nu[x.catalogo].tipo!=="gold_special" && x.tipo==="gold_special" && x.ts===nu[x.catalogo].ts)) nu[x.catalogo] = x;
-      for(const x of (f.data||[])) if(nu[x.catalogo]){ const G = nu[x.catalogo].gana ||= {}, k = x.tipo==="gold_pro"?"pr":"cl"; G[k] ||= { precio:+x.precio_venta, pide:+x.precio_ganar||0, primero:x.estado==="winning", fresco:Date.now()-new Date(x.ts)<2*864e5 }; } }
+      for(const x of (f.data||[])) if(nu[x.catalogo]){ const G = nu[x.catalogo].gana ||= {}, k = x.tipo==="gold_pro"?"pr":"cl"; G[k] ||= { precio:+x.precio_venta, pide:+x.precio_ganar||0, primero:x.estado==="winning", t:+new Date(x.ts), fresco:Date.now()-new Date(x.ts)<2*864e5 }; } }
     CV.res = L.map(p=>({ p, nu:nu[p.id]||null })); CV.justos = justos;
   }catch(e){ CV.err = String(e.message||e); }
   CV.busc = false; cvPintarRes();
@@ -183,7 +183,7 @@ async function cvElegir(p, nu){
     CV.cats = C.filter((c,i)=>C.findIndex(z=>z.id===c.id)===i); CV.cat = CV.cats[0] ? CV.cats[0].id : "";
     CV.catFirme = !!nu || (CV.cats[0] && CV.cats[0].dom===p.domain_id);
     if(nu){
-      if(!CV.mer && nu.ganador_precio && nu.ganador_item!==nu.item_id) CV.mer = Math.round(+nu.ganador_precio).toLocaleString("es-AR");
+      if(!CV.mer && nu.ganador_precio && nu.ganador_item!==nu.item_id){ CV.mer = Math.round(+nu.ganador_precio).toLocaleString("es-AR"); CV.refDe = "El 1.º es el dato de Competencia del "+cvFecha(nu.ts)+"."; }
       const b = r[1] && r[1].status===200 ? r[1].body : null, a = Object.fromEntries(((b&&b.attributes)||[]).map(x=>[x.id,parseFloat(x.value_name)]));
       if(a.SELLER_PACKAGE_WEIGHT){ CV.peso = String(a.SELLER_PACKAGE_WEIGHT/1000).replace(".",","); CV.al = String(a.SELLER_PACKAGE_HEIGHT||""); CV.an = String(a.SELLER_PACKAGE_WIDTH||""); CV.la = String(a.SELLER_PACKAGE_LENGTH||""); CV.pesoDe = "propia"; }
     }
@@ -235,7 +235,7 @@ function cvPintar(){
     <div><label>Precio de venta</label><div class="cvSeg"><button data-m="estimar" class="${CV.modo==="estimar"?"on":""}">Que lo estime</button><button data-m="mio" class="${CV.modo==="mio"?"on":""}">Lo pongo yo</button></div></div>
     <div>${CV.modo==="mio"?`<div><label for="cvPrecio">Mi precio</label><input id="cvPrecio" data-k="precio" inputmode="decimal" placeholder="$" value="${esc(CV.precio)}"></div>`:`<div><label for="cvMeta">Margen que busco (%)</label><input id="cvMeta" data-k="meta" inputmode="decimal" placeholder="${P.meta}" value="${esc(CV.meta)}"></div>`}</div>
     <div><label>Los 3 más baratos en ML</label><div class="d3">${["mer","mer2","mer3"].map((k,i)=>`<input data-k="${k}" inputmode="decimal" placeholder="$ ${i+1}.º" aria-label="${i+1}.º más barato" value="${esc(CV[k])}">`).join("")}</div>
-    ${CV.refMsg?`<small style="color:var(--bad);font-weight:700">${esc(CV.refMsg)}</small>`:""}<small>${CV.refDe?esc(CV.refDe)+" ":nu&&!CV.mer&&nu.ganador_item===nu.item_id?"Hoy el primer lugar del catálogo lo tenemos nosotros. ":nu&&CV.mer?"El 1.º sale de la última foto de Competencia. ":""}</small>
+    ${CV.refMsg?`<small style="color:var(--bad);font-weight:700">${esc(CV.refMsg)}</small>`:""}<small>${CV.refDe?esc(CV.refDe)+" ":nu&&!CV.mer&&nu.ganador_item===nu.item_id?(Date.now()-new Date(nu.ts)<2*864e5?"Hoy el primer lugar del catálogo lo tenemos nosotros. ":"El último dato es del "+cvFecha(nu.ts)+": el primer lugar era nuestro. "):""}</small>
     <div class="cvPeg"><b>Para completarlos solos:</b> <a href="${esc(cvLink())}" target="_blank" rel="noopener">${s.id?"abrí los vendedores de esta ficha":"abrí las publicaciones en ML"} ↗</a>, copiá toda la página (<kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>) y pegala acá (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</div></div>
     <div><label>Paquete armado: peso y medidas</label><div class="d4"><input data-k="peso" inputmode="decimal" placeholder="kg" title="Peso en kilos, con la caja" value="${esc(CV.peso)}"><input data-k="al" inputmode="decimal" placeholder="alto cm" value="${esc(CV.al)}"><input data-k="an" inputmode="decimal" placeholder="ancho" value="${esc(CV.an)}"><input data-k="la" inputmode="decimal" placeholder="largo" value="${esc(CV.la)}"></div>
       <small>${CV.pesoDe==="propia"?"Son las de nuestra publicación.":CV.pesoDe==="ficha"?"El peso es el que figura en la ficha de ML, sin embalaje: corregilo con el del paquete armado.":"De esto depende el envío: cargá kilos y centímetros."}</small></div>
@@ -273,8 +273,9 @@ function cvPuestos(tipo, o){
   const M = cvMers(), g = CV.propia && CV.propia.gana && CV.propia.gana[tipo], L = [], q = p => CV.quien[p] ? " · "+CV.quien[p] : "";
   if(g && g.fresco && g.primero) L.push({ n:1, t:"Seguir 1.º", p:g.precio, d:"Hoy ganamos el catálogo a este precio" });
   else if(g && g.fresco && g.pide>0) L.push({ n:1, t:"Ganar el 1.º", p:g.pide, d:"Es lo que pide Mercado Libre para ganar"+(M[0]?". El 1.º está a "+cvP(M[0]):"") });
-  else if(M[0]) L.push({ n:1, t:"Quedar 1.º", p:cvDebajo(M[0]), d:"Hoy el más barato: "+cvP(M[0])+q(M[0]) });
-  for(const i of [1,2]) if(M[i]) L.push({ n:i+1, t:"Quedar "+(i+1)+".º", p:cvDebajo(M[i]), d:"Hoy el "+(i+1)+".º: "+cvP(M[i])+q(M[i]) });
+  else if(g && !M[0] && (g.primero ? g.precio : g.pide)>0) L.push({ n:1, t:"Ganar el 1.º", p:g.primero?g.precio:g.pide, d:"Dato del "+cvFecha(g.t)+": "+(g.primero?"ganábamos a este precio":"lo que pedía Mercado Libre para ganar")+". Pegá la página para actualizarlo" });
+  else if(M[0]) L.push({ n:1, t:"Quedar 1.º", p:cvDebajo(M[0]), d:"El más barato: "+cvP(M[0])+q(M[0]) });
+  for(const i of [1,2]) if(M[i]) L.push({ n:i+1, t:"Quedar "+(i+1)+".º", p:cvDebajo(M[i]), d:"El "+(i+1)+".º: "+cvP(M[i])+q(M[i]) });
   return L.filter(x=>x.p>0).map(x=>{ const c = cvCuenta(x.p,tipo,o); return { ...x, c, max:cvCostoMax(x.p,o.min,tipo,o), v:c.gan<0?"pierde":c.m<o.min-.05?"no":c.m<o.meta-.05?"justo":"si" }; });
 }
 function cvPosHTML(tipo, o, nom, un, r){
