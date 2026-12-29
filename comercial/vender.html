@@ -558,6 +558,7 @@ const CATALOG_ROOTS = FAMILIAS.map(f=>f.id);
 // Familias donde el "Embalaje (caja real)" del Maestro ES el mínimo de venta (ver cargarCajasCerradas).
 // Éticos (12) queda afuera hasta que Depósito ordene ese dato: hoy tiene el bulto de compra.
 const CAJA_ROOTS = CATALOG_ROOTS.filter(id=>id!==12 && id!==447);   // Combos tampoco: el kit no tiene embalaje propio
+const TIER1_LIST = 3;    // (1) Farmacias: Odoo arma el renglón con el PVP y el % de descuento
 const TIER2_LIST = 16;   // (2) SAMCOs y clínicas: única lista con descuento comercial
 
 let COMERCIAL="";
@@ -2135,6 +2136,36 @@ window.verLotes=(pid,ev)=>{
 // ---- helpers de escalera ----
 // tramo que aplica a la cantidad q (el de mayor min_quantity <= q)
 function tramoDe(pid,q){ const t=ST.tiers[pid]||[]; let r=t[0]||null; for(const x of t){ if(x.q<=Math.max(1,q)) r=x; } return r; }
+/* Precio y subtotal del renglón del pedido: LO MISMO QUE COBRA ODOO (29/12/2026, Diego: "que siempre
+   coincida el monto con lo que se cobra al cliente al centavo"). Antes se usaba siempre el precio de
+   1 unidad: con 6 u se veía el precio sin el descuento por cantidad, aunque el total estaba bien.
+   - Renglón ya guardado con esa cantidad: precio y subtotal salen de Odoo.
+   - Todavía sin guardar: se estima con la cuenta de Odoo, redondeando recién al final. En Farmacias
+     es PVP × cantidad × (1 − %); en SAMCOs e Instituciones, precio × cantidad. */
+function importeFila(pid){
+  const q=ST.want[pid], l=ST.lines[pid], t2=esTier2();
+  const desc = t2 ? (ST.desc[pid]||0) : 0;
+  const neto = (pu,d) => EYG.r2(pu*(1-(d||0)/100));
+  // en SAMCOs el descuento comercial puede estar cambiado y sin guardar: ahí manda la estimación
+  if(l && q && Math.abs((l.qty||0)-q)<0.0001 && !(t2 && (ST.dirty||ST.syncing)))
+    return {desc, unit:neto(l.price_unit||0,l.discount), sub:EYG.r2(l.subtotal||0)};
+  if(t2){
+    const base = (ST.baseUnit[pid]!=null) ? ST.baseUnit[pid] : (l?l.price_unit:ST.precios[pid]);
+    const unit = base!=null ? neto(base,desc) : null;
+    return {desc, unit, sub:(unit!=null&&q)?EYG.r2(unit*q):null};
+  }
+  const tr=tramoDe(pid,q);
+  let pu=null, d=0;
+  if(tr){
+    pu=tr.p;
+    const p=(ST.prods||[]).find(x=>x.id==pid);
+    const pvp=(p&&p.list_price)||((l&&l.discount>0)?l.price_unit:0);
+    if(ST.order && ST.order.pricelistId===TIER1_LIST && pvp>tr.p){ pu=pvp; d=EYG.pctDe(tr.p,pvp); }
+  }else if(l){ pu=l.price_unit; d=l.discount||0; }   // producto que no está en el catálogo a la vista
+  else if(ST.precios[pid]!=null) pu=ST.precios[pid];
+  if(pu==null) return {desc, unit:null, sub:null};
+  return {desc, unit:neto(pu,d), sub:q?EYG.r2(pu*q*(1-d/100)):null};
+}
 // % de descuento SOBRE EL PVP (como la web): base = list_price (PVP Alfabeta en éticos). Si el
 // producto no tiene PVP real (hospitalarios, list_price 0/1) usamos el 1er tramo de la lista.
 function descPct(pid,tier){ const t=ST.tiers[pid]||[]; if(!t.length||!tier) return 0; const pvp=(ST.pvp&&ST.pvp[pid])||0; const base=pvp>1?pvp:t[0].p; return base>0?EYG.pctDe(tier.p,base):0; }   // el % como lo muestra Odoo (4 decimales), no entero
@@ -2806,14 +2837,7 @@ function renderCart(){
   const codigoDe = pid => { const m=/^\[([^\]]*)\]/.exec(nombreDe(pid)); return m ? m[1].trim()
     : String(((ST.prods||[]).find(p=>p.id==pid)||{}).default_code||"").trim(); };
   // Precio y subtotal del renglón (los usan la fila y el orden por importe).
-  const precioFila = pid => {
-    const q=ST.want[pid], l=ST.lines[pid];
-    const base = (ST.baseUnit[pid]!=null) ? ST.baseUnit[pid] : (l?l.price_unit:ST.precios[pid]);
-    const desc = esTier2() ? (ST.desc[pid]||0) : 0;
-    const unit = (base!=null) ? EYG.r2(base*(1-desc/100)) : (l?l.price_unit:ST.precios[pid]);   // el unitario que guarda Odoo (al centavo) × cantidad
-    const sub = (unit!=null && q) ? EYG.r2(unit*q) : (l?l.subtotal:null);   // al centavo, como el renglón de Odoo
-    return {desc, unit, sub};
-  };
+  const precioFila = importeFila;
   /* ORDEN DE CARGA: los renglones que ya estaban en Odoo van por su número de renglón
      (Odoo los numera al crearlos); los que se agregan en esta pantalla toman un número
      de llegada la primera vez que aparecen, siempre después de los anteriores. Se
