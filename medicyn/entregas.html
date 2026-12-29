@@ -63,6 +63,11 @@
   .wsp div{max-width:86%;border-radius:10px;padding:7px 11px;white-space:pre-wrap;font-size:13.5px;background:#fff} .wsp .yo{align-self:flex-end;background:#d9fdd3}
   textarea{width:100%;border:1px solid var(--linea);border-radius:9px;padding:8px 10px;font-size:13.5px;resize:vertical}
   .hora{white-space:nowrap}
+  .caja-m.comp{max-width:1180px;height:92vh;display:grid;grid-template-columns:380px 1fr;gap:18px;overflow:hidden} .comp .izq{overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}
+  .comp label.l{display:block;font-size:12px;color:var(--gris);font-weight:600} .comp label.l input{display:block;width:100%;margin-top:3px;border:1px solid var(--linea);border-radius:8px;padding:7px 9px;font-size:13.5px;color:var(--tinta)}
+  .comp .it{display:grid;grid-template-columns:18px 1fr 58px;gap:8px;align-items:start;font-size:13px;border-bottom:1px solid #eef1f4;padding:6px 0} .comp .it small{display:block;color:var(--gris)}
+  .comp iframe{width:100%;height:100%;border:1px solid var(--linea);border-radius:10px;background:#e6ecf1} .comp .acc{margin-top:auto;justify-content:flex-start;flex-wrap:wrap}
+  @media(max-width:900px){.caja-m.comp{grid-template-columns:1fr;height:auto;max-height:92vh;overflow:auto} .comp iframe{height:70vh}}
 </style>
 <link rel="stylesheet" href="medycin.css?v=1">
 </head>
@@ -73,6 +78,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="../assets/core.js?v=141"></script>
 <script src="medycin.js?v=5"></script>
+<script src="comprobante.js?v=1"></script>
 <script>
 "use strict";
 const ROLES_OK = ["admin", "direccion"];
@@ -210,7 +216,7 @@ function tarjetaAf(A){
   return `<div class="af" data-n="${esc(A.nro)}"><div class="pc"><b>${esc(A.nombre)}</b><small>n.º ${esc(A.nro)}</small>${A.pedido ? '<span class="chip c40">ya pidió</span>' : ""}
       ${A.dias.length ? A.dias.map((x, i) => `<span class="chip cok">${A.dias.length > 1 ? `Envío ${i + 1}: ` : "Se entrega el "}${diaCorto(x.d)} · ${x.n} de ${total}</span>`).join(" ") : '<span class="chip cgris">Sin fecha de entrega</span>'}
       ${A.sin && A.dias.length ? `<span class="chip cwarn">${A.sin} sin fecha</span>` : ""}
-      <span class="esp"></span><button class="mini" type="button" data-a="medy">Qué le dice Medy</button><button class="mini" type="button" data-a="todo">Entregado todo</button></div>
+      <span class="esp"></span><button class="mini" type="button" data-a="medy">Qué le dice Medy</button><button class="mini" type="button" data-a="comprobante">Comprobante</button><button class="mini" type="button" data-a="todo">Entregado todo</button></div>
     <table><tbody>${A.filas.map(f => `<tr data-k="${esc(f.clave)}" data-n="${esc(f.nro)}"><td>${esc(f.pres)}<small>${esc(f.prod_nombre || f.producto)}</small></td><td class="n">${cajasTxt(f.cajas)}</td><td class="hora">vence ${corta(f.hasta) || "—"}</td><td>${sitChip(f)}</td><td class="n">${botEntregado(f)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
@@ -274,6 +280,7 @@ app.addEventListener("click", async e => {
     case "entregar": return entregar(nroDe(e), [k], true);
     case "desentregar": return entregar(nroDe(e), [k], false);
     case "medy": return previa(nroDe(e));
+    case "comprobante": return comprobante(nroDe(e));
     case "todo": {
       const nro = nroDe(e), fs = S.filas.filter(f => f.nro === nro && !f.entregado);
       if (await preguntar("Entregado todo", `Se marca como entregado lo que le falta a ${fs[0].nombre}: ${fs.map(f => f.pres).join(", ")}.`, "Marcar entregado")) await entregar(nro, fs.map(f => f.clave), true);
@@ -293,6 +300,62 @@ app.addEventListener("change", e => {
   if (a === "cajas") return marcar([k], m.estado, m.fecha, +e.target.value || null);
 });
 app.addEventListener("input", e => { if (e.target.id === "busca") { S.busca = e.target.value; S.tope = 60; pintar(); } });
+
+/* Comprobante de entrega para el afiliado (comprobante.js): se elige qué va, se ve cómo queda y al emitirlo toma número.
+   No mueve stock ni marca entregado: eso va aparte. */
+async function comprobante(nro){
+  let D; try { D = await rpc("medicyn_comprobante_datos", {p_nro: nro}); } catch (e) { return toast(e.message, true); }
+  const base = new URL(".", location.href).href, nombre = S.filas.find(f => f.nro === nro).nombre;
+  let ver = null; // el emitido que se está mirando
+  const libres = () => { const ya = new Set(D.emitidos.flatMap(c => c.items.map(i => i.clave))); return S.filas.filter(f => f.nro === nro && !f.entregado && !ya.has(f.clave)); };
+  const conFecha = libres().filter(f => f.entrega && f.prod_nombre);
+  const F = {fecha: conFecha.map(f => f.entrega).sort()[0] || S.hoy, direccion: D.direccion || "", horario: D.horario || "",
+    sel: new Map((conFecha.length ? conFecha : libres().filter(f => f.prod_nombre)).map(f => [f.clave, f.cajas]))};
+  const d = document.createElement("div"); d.className = "modal";
+  d.innerHTML = '<div class="caja-m comp"><div class="izq"></div><iframe title="Comprobante"></iframe></div>'; document.body.appendChild(d);
+  const izq = d.querySelector(".izq"), marco = d.querySelector("iframe");
+  const borrador = () => ({fecha: F.fecha, nro_afiliado: nro, afiliado: nombre, direccion: F.direccion, horario: F.horario,
+    items: libres().filter(f => F.sel.has(f.clave)).map(f => ({clave: f.clave, pres: f.pres, prod: f.prod_nombre, cajas: F.sel.get(f.clave), cobertura: f.cobertura}))});
+  const papel = () => { marco.srcdoc = COMPROBANTE.html(ver || borrador(), base); };
+  const imprimir = () => { marco.contentWindow.focus(); marco.contentWindow.print(); };
+  function dibujar(){
+    const l = libres();
+    izq.innerHTML = `<div><h3 style="margin:0">Comprobante de entrega</h3><small style="color:var(--gris)">${esc(nombre)} · n.º ${esc(nro)}</small></div>
+      ${D.emitidos.length ? `<div><b style="font-size:13px">Emitidos este mes</b>${D.emitidos.map(c => `<div style="font-size:13px;padding:3px 0"><button class="enl" type="button" data-ver="${c.id}">N.º ${COMPROBANTE.numero(c.id)}</button> · ${corta(c.fecha)} · ${c.items.length} ${c.items.length == 1 ? "medicamento" : "medicamentos"}</div>`).join("")}</div>` : ""}
+      ${ver ? `<div class="acc"><button class="btn prim" type="button" data-c="imprimir">Imprimir</button><button class="btn peligro" type="button" data-c="anular">Anular</button>${l.length ? '<button class="btn" type="button" data-c="nuevo">Hacer otro</button>' : ""}<button class="btn" type="button" data-c="cerrar">Cerrar</button></div>`
+      : `<div>${l.map(f => `<div class="it"><input type="checkbox" data-s="${esc(f.clave)}" ${F.sel.has(f.clave) ? "checked" : ""} ${f.prod_nombre ? "" : "disabled"}><div>${esc(f.pres)}<small>${f.prod_nombre ? esc(COMPROBANTE.producto(f.prod_nombre).marca) + " · cobertura " + (+f.cobertura || "—") + "%" : "falta elegir el producto que se entrega"}</small></div><input type="number" min="1" max="${f.cajas}" value="${F.sel.get(f.clave) || f.cajas}" data-j="${esc(f.clave)}" title="Cajas" ${F.sel.has(f.clave) ? "" : "disabled"}></div>`).join("") || "Todo lo de este mes ya tiene comprobante."}</div>
+      <label class="l">Fecha de entrega<input type="date" data-f="fecha" value="${F.fecha}" min="${S.hoy}"></label>
+      <label class="l">Domicilio<input data-f="direccion" value="${esc(F.direccion)}" placeholder="Calle, número, piso y depto"></label>
+      <label class="l">Horario<input data-f="horario" value="${esc(F.horario)}" placeholder="Opcional"></label>
+      <small style="color:var(--gris)">Al emitirlo toma número y se imprimen dos hojas: una para el afiliado y otra que vuelve firmada. No descuenta stock ni lo marca como entregado.</small>
+      <div class="acc"><button class="btn prim" type="button" data-c="emitir" ${F.sel.size ? "" : "disabled"}>Emitir</button><button class="btn" type="button" data-c="cerrar">Cerrar</button></div>`}`;
+  }
+  d.addEventListener("change", e => {
+    const t = e.target, x = t.dataset;
+    if (x.s) t.checked ? F.sel.set(x.s, libres().find(f => f.clave === x.s).cajas) : F.sel.delete(x.s);
+    else if (x.j) { F.sel.set(x.j, Math.min(+t.max, Math.max(1, Math.round(+t.value) || 1))); }
+    else if (x.f) { F[x.f] = t.value; return papel(); } else return;
+    dibujar(); papel();
+  });
+  d.addEventListener("click", async e => {
+    if (e.target === d) return d.remove();
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.ver) { ver = D.emitidos.find(c => c.id == b.dataset.ver); dibujar(); return papel(); }
+    try {
+      switch (b.dataset.c) {
+        case "cerrar": return d.remove();
+        case "imprimir": return imprimir();
+        case "nuevo": ver = null; F.sel = new Map(libres().filter(f => f.prod_nombre).map(f => [f.clave, f.cajas])); dibujar(); return papel();
+        case "emitir": b.disabled = true;
+          ver = await rpc("medicyn_comprobante_emitir", {p_nro: nro, p_items: [...F.sel].map(([clave, cajas]) => ({clave, cajas})), p_fecha: F.fecha || null, p_direccion: F.direccion, p_horario: F.horario});
+          D.emitidos.unshift(ver); dibujar(); papel(); return toast(`Comprobante N.º ${COMPROBANTE.numero(ver.id)} emitido. Ya lo podés imprimir.`);
+        case "anular": if (!await preguntar("Anular comprobante", `Se anula el N.º ${COMPROBANTE.numero(ver.id)}. El número no se vuelve a usar.`, "Anular")) return;
+          await rpc("medicyn_comprobante_anular", {p_id: ver.id}); D.emitidos = D.emitidos.filter(c => c.id !== ver.id); ver = null; dibujar(); papel();
+      }
+    } catch (x) { b.disabled = false; toast(x.message, true); }
+  });
+  dibujar(); papel();
+}
 
 /* Qué contesta Medy a este afiliado con las fechas de ahora (no manda ni registra nada). marcas: ingresos de prueba. */
 async function medyDice(nro, preguntas, marcas){
