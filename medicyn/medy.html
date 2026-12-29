@@ -39,14 +39,14 @@
   .estado.on .punto{background:var(--okc)}
 
   /* bandeja */
-  .bandeja{display:grid;grid-template-columns:350px minmax(0,1fr);background:#fff;border:1px solid var(--linea);border-radius:14px;overflow:hidden;height:calc(100vh - 190px);min-height:480px}
+  .bandeja{display:grid;grid-template-columns:350px minmax(0,1fr);background:#fff;border:1px solid var(--linea);border-radius:14px;overflow:hidden;height:calc(100vh - 162px);min-height:480px} #app{padding-bottom:16px}
   .lista{border-right:1px solid var(--linea);display:flex;flex-direction:column;min-height:0}
   .filtros{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--linea);flex-wrap:wrap}
   .filtros button{border:1px solid var(--linea);background:#fff;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:600;color:var(--gris);cursor:pointer}
   .filtros button.on{background:var(--ipam);border-color:var(--ipam);color:#fff}
   .filtros button .c{margin-left:4px;opacity:.85}
   .buscar{margin:0 10px 8px;width:calc(100% - 20px);border:1px solid var(--linea);border-radius:9px;padding:7px 10px;font-size:13px}
-  .items{overflow:auto;flex:1}
+  .items{overflow:auto;flex:1;overscroll-behavior:contain}
   .it{display:flex;gap:10px;padding:10px 12px;border-top:1px solid #edf1f5;cursor:pointer;align-items:flex-start}
   .it:hover{background:var(--suave2)}
   .it.on{background:var(--suave)}
@@ -68,7 +68,7 @@
   .ch-cab .q .s{font-size:12.5px;color:var(--gris);margin-top:1px}
   .ch-cab .q .s a{color:var(--ipam)}
   .volver{display:none}
-  .msgs{flex:1;overflow:auto;padding:14px 18px;display:flex;flex-direction:column;gap:6px}
+  .msgs{flex:1;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:14px 18px;display:flex;flex-direction:column;gap:6px}
   .dia{align-self:center;background:#fff;color:var(--gris);font-size:11.5px;font-weight:600;border-radius:8px;padding:3px 10px;margin:8px 0 4px;box-shadow:0 1px 1px rgba(0,0,0,.04)}
   .b{max-width:72%;border-radius:12px;padding:7px 10px 5px;font-size:13.5px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 1px 1px rgba(0,0,0,.05)}
   .b.ent{align-self:flex-start;background:#fff;border-top-left-radius:4px}
@@ -200,7 +200,7 @@ const ROLES_OK = ["admin", "direccion", "medycin"];
 const CADA = 10;   // segundos entre actualizaciones
 const esc = EYG.esc;
 const app = document.getElementById("app");
-const S = {d: null, tel: null, chat: null, chatDe: null, filtro: "todas", q: "", ocupado: false, enviando: false, error: null, fotos: {}, mimes: {}, durs: {}, vel: 1, timer: null};
+const S = {d: null, tel: null, chat: null, chatDe: null, filtro: "todas", q: "", ocupado: false, enviando: false, error: null, fotos: {}, dims: {}, mimes: {}, durs: {}, vel: 1, timer: null};
 
 const sb = () => EYG.supa();
 const limpiarError = m => String(m || "").replace(/^.*?ERROR:\s*/, "").replace(/\s*\(SQLSTATE.*$/, "");
@@ -277,8 +277,10 @@ async function cargar(primera){
   if (S.ocupado) return;
   S.ocupado = true;
   try {
-    S.d = await rpc("medicyn_medy_bandeja", {p_dias: 90});
-    if (S.tel) S.chat = await rpc("medicyn_medy_chat", {p_tel: S.tel}), S.chatDe = S.tel;
+    const tel = S.tel;
+    const [d, chat] = await Promise.all([rpc("medicyn_medy_bandeja", {p_dias: 90}), tel ? rpc("medicyn_medy_chat", {p_tel: tel}) : null]);
+    S.d = d;
+    if (tel && tel === S.tel) { S.chat = chat; S.chatDe = tel; } // si mientras tanto se abrió otra charla, ésta ya no va
     S.error = null;
   } catch (e) { S.error = e.message; }
   finally { S.ocupado = false; }
@@ -292,21 +294,22 @@ async function abrir(tel, conHash = true){
   if (conHash) history.replaceState(null, "", tel ? "#" + encodeURIComponent(tel) : location.pathname);
   pintar(true);
   if (!tel) return;
-  try { S.chat = await rpc("medicyn_medy_chat", {p_tel: tel}); S.chatDe = tel; }
-  catch (e) { toast(e.message, true); }
+  try { const chat = await rpc("medicyn_medy_chat", {p_tel: tel}); if (S.tel !== tel) return; S.chat = chat; S.chatDe = tel; }
+  catch (e) { toast(e.message, true); if (S.tel !== tel) return; }
   pintar(true);
 }
 
 /* ---------- dibujo ---------- */
+/* Se toca sólo la parte que cambió: si se redibuja todo cada 10 segundos, la charla salta mientras se la lee. */
+function poner(id, html){
+  const el = document.getElementById(id);
+  if (el._html === html) return false;
+  el._html = html; el.innerHTML = html;
+  return true;
+}
+const abajo = b => b.scrollHeight - b.scrollTop - b.clientHeight < 60;
 function pintar(alFondo){
   const d = S.d, L = d.chats || [];
-  // Conservar lo que se está escribiendo y la posición de lectura.
-  const ta = document.getElementById("txt");
-  const borrador = ta ? ta.value : "";
-  const foco = ta && document.activeElement === ta;
-  const box = document.getElementById("msgs");
-  const estabaAbajo = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  const scrollLista = (document.getElementById("items") || {}).scrollTop || 0;
 
   const cuenta = {
     todas: L.length,
@@ -350,25 +353,32 @@ function pintar(alFondo){
     ? `<div class="estado on"><span class="punto"></span><div><b>Medy está respondiendo</b> a los afiliados</div>${d.staff ? `<button class="btn peligro" type="button" onclick="encender(false)">Apagar</button>` : ""}</div>`
     : `<div class="estado off"><span class="punto"></span><div><b>Medy está apagado:</b> los afiliados no reciben respuesta automática${cuenta.esperan ? ` · <b>${cuenta.esperan}</b> esperan` : ""}</div>${d.staff ? `<button class="btn ok" type="button" onclick="encender(true)">Encender</button>` : ""}</div>`;
 
-  app.innerHTML = `
-    <div class="cab"><div><h1>Asistente Medy</h1><div class="sub">WhatsApp ${esc(telefono("5493415033943"))} · todas las charlas, se actualiza sola</div></div>
-      <span class="esp"></span>${d.staff ? `<a class="btn" href="compras.html" title="Pedidos guardados: qué comprar, a Dnm o a Generia, y qué ya está en stock">🛒 Compras</a>` : ""}${est}</div>
-    ${S.error ? `<div class="error">No se pudo actualizar: ${esc(S.error)}</div>` : ""}
-    <div class="bandeja ${S.tel ? "abierta" : ""}">
-      <div class="lista">
-        <div class="filtros">${fil("todas", "Todas")}${fil("esperan", "Sin responder")}${fil("pedidos", "Con pedido")}${fil("pausa", "Atiende una persona")}${d.staff ? fil("equipo", "Equipo") : ""}</div>
-        <input class="buscar" id="buscar" type="search" placeholder="Buscar por nombre, teléfono o N° de afiliado" value="${esc(S.q)}" oninput="buscar(this.value)">
-        <div class="items" id="items">${items || '<div class="vacio">No hay charlas con ese filtro.</div>'}</div>
-      </div>
-      <div class="charla">${pintarCharla(L.find(c => c.telefono === S.tel))}</div>
-    </div>`;
+  if (!document.getElementById("items")) app.innerHTML = `<div class="cab" id="cab"></div><div id="falla"></div>
+    <div class="bandeja" id="bandeja">
+      <div class="lista"><div class="filtros" id="filtros"></div>
+        <input class="buscar" id="buscar" type="search" placeholder="Buscar por nombre, teléfono o N° de afiliado" oninput="buscar(this.value)">
+        <div class="items" id="items"></div></div>
+      <div class="charla" id="charla"></div></div>`;
+  poner("cab", `<div><h1>Asistente Medy</h1><div class="sub">WhatsApp ${esc(telefono("5493415033943"))} · todas las charlas, se actualiza sola</div></div>
+      <span class="esp"></span>${d.staff ? `<a class="btn" href="compras.html" title="Pedidos guardados: qué comprar, a Dnm o a Generia, y qué ya está en stock">🛒 Compras</a>` : ""}${est}`);
+  poner("falla", S.error ? `<div class="error">No se pudo actualizar: ${esc(S.error)}</div>` : "");
+  document.getElementById("bandeja").classList.toggle("abierta", !!S.tel);
+  poner("filtros", fil("todas", "Todas") + fil("esperan", "Sin responder") + fil("pedidos", "Con pedido") + fil("pausa", "Atiende una persona") + (d.staff ? fil("equipo", "Equipo") : ""));
+  const lista = document.getElementById("items"), arriba = lista.scrollTop;
+  if (poner("items", items || '<div class="vacio">No hay charlas con ese filtro.</div>')) lista.scrollTop = arriba;
 
-  const ta2 = document.getElementById("txt");
-  if (ta2) { ta2.value = borrador; if (foco) { ta2.focus(); ta2.setSelectionRange(borrador.length, borrador.length); } alto(ta2); }
-  const items2 = document.getElementById("items"); if (items2) items2.scrollTop = scrollLista;
+  // La posición de lectura y lo que se está escribiendo se toman ANTES de cambiar la charla (y son de esa charla, no de otra).
+  const charla = document.getElementById("charla"), misma = charla._tel === S.tel;
+  const box = document.getElementById("msgs"), ta = document.getElementById("txt");
+  const leyendo = misma && box && !abajo(box) ? box.scrollTop : null;
+  const escrito = misma && ta ? {v: ta.value, foco: document.activeElement === ta, a: ta.selectionStart, b: ta.selectionEnd} : null;
+  if (poner("charla", pintarCharla(L.find(c => c.telefono === S.tel))) && escrito) {
+    const t = document.getElementById("txt");
+    if (t) { t.value = escrito.v; alto(t); if (escrito.foco) { t.focus(); t.setSelectionRange(escrito.a, escrito.b); } }
+  }
+  charla._tel = S.tel;
   const box2 = document.getElementById("msgs");
-  if (box2 && (alFondo || estabaAbajo)) box2.scrollTop = box2.scrollHeight;
-  else if (box2 && box) box2.scrollTop = box.scrollTop;
+  if (box2) box2.scrollTop = alFondo || leyendo === null ? box2.scrollHeight : leyendo;
   cargarFotos();
   pintarVoz();
 }
@@ -400,7 +410,7 @@ function pintarCharla(c){
         const pie = m.adjunto.texto ? esc(m.adjunto.texto) : "";
         if (m.tipo === "image" || m.tipo === "sticker") {
           cuerpo = (S.fotos[m.adjunto.id]
-            ? `<div class="adj"><img src="${S.fotos[m.adjunto.id]}" alt="Foto que mandó" onclick="zoom('${S.fotos[m.adjunto.id]}')"></div>`
+            ? `<div class="adj"><img src="${S.fotos[m.adjunto.id]}" style="${S.dims[m.adjunto.id] || ""}" alt="Foto que mandó" onclick="zoom('${S.fotos[m.adjunto.id]}')"></div>`
             : `<div class="adj"><div class="ph" data-foto="${id}">Cargando la foto…</div></div>`) + pie;
           if (!sal && S.d.staff && m.tipo === "image") cuerpo += `<div class="cotiz"><a href="#" onclick="cotizarReceta(event,'${id}')">🧾 Cotizar esta receta</a></div>`;
         } else if (m.tipo === "audio") {
@@ -543,7 +553,13 @@ function cargarFotos(){
     el.dataset.pidiendo = "1";
     try {
       const u = await blobDe(id);
-      el.outerHTML = `<img src="${u}" alt="Foto que mandó" onclick="zoom('${u}')">`;
+      const im = new Image(); im.src = u; await im.decode().catch(() => {});
+      const k = Math.min(1, 280 / (im.naturalWidth || 280), 320 / (im.naturalHeight || 320));
+      if (im.naturalWidth) S.dims[id] = `width:${Math.round(im.naturalWidth * k)}px;height:${Math.round(im.naturalHeight * k)}px`; // con la medida puesta, la foto no corre el texto
+      if (!el.isConnected) return;
+      const box = document.getElementById("msgs"), fin = abajo(box), alto0 = box.scrollHeight, antes = el.getBoundingClientRect().top < box.getBoundingClientRect().top;
+      el.outerHTML = `<img src="${u}" style="${S.dims[id] || ""}" alt="Foto que mandó" onclick="zoom('${u}')">`;
+      if (fin) box.scrollTop = box.scrollHeight; else if (antes) box.scrollTop += box.scrollHeight - alto0;
     } catch (e) { el.textContent = "No se pudo traer la foto: " + e.message; }
   });
 }
