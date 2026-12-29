@@ -692,6 +692,27 @@ window.EYGP = (function(){
     return true;
   }
 
+  /* Alta desde el registro oficial: lo que no tiene campo en Odoo va al vademécum como «propuesto», con su fuente. */
+  async function guardarVadeAlta(tmplId, pares, crudo){
+    const sb = EYG.supa();
+    const {data:ins, error:e1} = await sb.from("vademecum_producto")
+      .insert([{tmpl:tmplId, codigo:null, nombre:String(crudo&&crudo.NOMBRE||"").slice(0,200), revision:"a_revisar"}])
+      .select("id");
+    if(e1) throw new Error(e1.message);
+    const pid = ins && ins[0] && ins[0].id;
+    if(!pid) throw new Error("No se pudo registrar el producto en el vademécum.");
+    const hoy = EYG.argToday();
+    const filas = pares.map(([campo, valor])=>({
+      ambito:"producto", producto_id:pid, campo, valor:String(valor),
+      fuente:"precios_medicamentos", fecha_consulta:hoy,
+      url:"https://www.argentina.gob.ar/precios-de-medicamentos",
+      metodo:"exacto", estado:"propuesto",
+      evidencia:`Alta del producto desde el registro oficial: "${crudo&&crudo.NOMBRE}" (${crudo&&crudo.LABORATORIO}, ${crudo&&crudo.PRESENTACION}). El dato viene del mismo registro que se eligió al crearlo.`,
+    }));
+    const {error:e2} = await sb.from("vademecum_dato").insert(filas);
+    if(e2) throw new Error(e2.message);
+  }
+
   return {
     BLOQUES, CAMPOS_LEER, UNIDADES, CAT, CAMPO_LBL, FUENTE_LBL, ODOO_BASE, CLAVE,
     catalogos, nombreDe, campoDef, esCodigo,
@@ -700,6 +721,6 @@ window.EYGP = (function(){
     leer, guardar, crear, aOdoo,
     guardarEmbalaje, buscarProveedor, guardarProveedor, agregarProveedor, quitarProveedor,
     achicar, subirImagen, borrarImagen, urlImagen, adjuntar, quitarAdjunto, bajarAdjunto,
-    vade, vadeResolver, rpc,
+    vade, vadeResolver, guardarVadeAlta, rpc,
   };
 })();

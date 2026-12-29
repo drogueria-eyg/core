@@ -910,6 +910,9 @@ window.EYG = (function(){
     {key:"ingreso", dept:"deposito", cat:"Depósito", ico:"📥", titulo:"Ingreso de mercadería",
       desc:"Recibí lo que llega: escaneás la caja, cargás lote y vencimiento, y confirmás. Los códigos de barras que falten se van cargando en el momento, sobre la marcha.",
       roles:["inventario","maestro"], ready:true, path:()=>"inventario/ingreso.html"},
+    /* INGRESO SIN ORDEN DE COMPRA (29/12/2026): paso a paso para Martina; proveedor y pago los completa administración.
+       El servidor controla lo mismo (ml-vendra, acciones compra_*). */
+    {key:"ingreso-nuevo", dept:"deposito", cat:"Depósito", ico:"📥", titulo:"Nuevo ingreso", desc:"Mercadería que llega sin orden de compra: producto, costo, lotes y vencimientos, y cuánto queda en EyG y cuánto va a Vit. El stock se acomoda solo, también en Mercado Libre.", roles:["maestro","finanzas"], ready:true, path:()=>"inventario/ingreso-nuevo.html"},
     {key:"nombres",   dept:"deposito", cat:"Depósito", ico:"🏷️", titulo:"Maestro de productos", desc:"Ordená el dato maestro de cada producto: nombre, unidades, embalaje y subcategoría. Detecta errores y completa lo que falta, con un clic.", roles:["inventario","maestro"], ready:true, path:()=>"inventario/nombres.html"},
     /* DESPACHOS ML (15/12/2026): la pantalla del depósito para las ventas de Mercado Libre: qué juntar, armar e
        imprimir (etiquetas de ML), con la cuenta regresiva al cierre del punto de entrega. Sin plata. */
