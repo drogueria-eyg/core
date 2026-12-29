@@ -175,7 +175,7 @@ async function cvElegir(p, nu){
   const kg = g(at.WEIGHT) || (g(at.NET_WEIGHT)||g(at.UNIT_WEIGHT)||g(at.NET_VOLUME)||g(at.UNIT_VOLUME)||0)*uCat;
   if(kg){ CV.peso = String(Math.round(kg*1000)/1000).replace(".",","); CV.pesoDe = "ficha"; }
   try{
-    const rutas = ["/sites/MLA/domain_discovery/search?limit=8&q="+encodeURIComponent(p.name||CV.q)]; if(nu) rutas.push("/items/"+nu.item_id);
+    const rutas = ["/sites/MLA/domain_discovery/search?limit=8&q="+encodeURIComponent(p.name||CV.q)]; if(nu) rutas.push("/items/"+nu.item_id, "/suggestions/items/"+nu.item_id+"/details");
     const r = await cvInv(rutas); if(CV.sel!==p) return;
     let C = (Array.isArray(r[0]&&r[0].body)?r[0].body:[]).map(x=>({ id:x.category_id, n:x.category_name, dom:x.domain_id }));
     C.sort((a,b)=>(b.dom===p.domain_id)-(a.dom===p.domain_id));
@@ -184,6 +184,15 @@ async function cvElegir(p, nu){
     CV.catFirme = !!nu || (CV.cats[0] && CV.cats[0].dom===p.domain_id);
     if(nu){
       if(!CV.mer && nu.ganador_precio && nu.ganador_item!==nu.item_id){ CV.mer = Math.round(+nu.ganador_precio).toLocaleString("es-AR"); CV.refDe = "El 1.º es el dato de Competencia del "+cvFecha(nu.ts)+"."; }
+      /* REFERENCIAS DE ML (29/12/2026): para lo que ya publicamos ML informa precios de publicaciones parecidas; completan el 2.º y el 3.º.
+         No todas son de la misma ficha: se filtran por marca, sabor y tamaño, sin las nuestras ni las más baratas que el ganador del catálogo. */
+      const gr = r[2] && r[2].status===200 && r[2].body && r[2].body.metadata && r[2].body.metadata.graph;
+      if(Array.isArray(gr) && (!CV.refDe || CV.refDe.startsWith("El 1.º es"))){
+        const g1 = CV.mer ? Math.round(+nu.ganador_precio) : 0, mias = Object.values(nu.gana||{}).map(x=>x.precio).concat(+nu.precio_venta||0), vis = new Set();
+        const L = cvMismas(CV.busq||p.name, gr.map(x=>({ precio:+(x.price&&x.price.amount)||0, titulo:(x.info&&x.info.title)||"", quien:"" })).filter(x=>x.precio>0))
+          .filter(x=>!mias.some(m=>Math.abs(m-x.precio)<1) && x.precio>g1+1 && !vis.has(x.precio) && vis.add(x.precio));
+        if(L.length) cvPonerRef(g1?[{ precio:g1, quien:"" }, ...L]:L, (g1?CV.refDe.replace(/\.$/,"")+"; los otros son":"Son")+" referencias de Mercado Libre de publicaciones parecidas. Pegá la página para tener los vendedores exactos.");
+      }
       const b = r[1] && r[1].status===200 ? r[1].body : null, a = Object.fromEntries(((b&&b.attributes)||[]).map(x=>[x.id,parseFloat(x.value_name)]));
       if(a.SELLER_PACKAGE_WEIGHT){ CV.peso = String(a.SELLER_PACKAGE_WEIGHT/1000).replace(".",","); CV.al = String(a.SELLER_PACKAGE_HEIGHT||""); CV.an = String(a.SELLER_PACKAGE_WIDTH||""); CV.la = String(a.SELLER_PACKAGE_LENGTH||""); CV.pesoDe = "propia"; }
     }
