@@ -37,7 +37,7 @@ window.COMPROBANTE = (() => {
     footer{margin-top:9mm;border-top:.25mm solid #d3dfe8;padding-top:3mm;display:flex;justify-content:space-between;gap:8mm;font-size:8.8pt;color:#5b6b78}
     .prueba{position:absolute;left:0;right:0;top:118mm;text-align:center;font-size:58pt;font-weight:700;color:rgba(27,106,156,.09);transform:rotate(-24deg);letter-spacing:3mm;pointer-events:none}
     .hoja.muchos{padding:10mm 15mm 8mm} .muchos dl{margin:4mm 0;gap:2.5mm 8mm} .muchos td{padding:1.15mm 2.6mm;font-size:9.8pt} .muchos td small{font-size:8.3pt;margin:0} .muchos td.c{font-size:10.5pt} .muchos .nota{margin-top:2.5mm} .muchos .firma{padding-top:4mm} .muchos .ren{gap:9mm 8mm;margin-top:10mm} .muchos footer{margin-top:5mm} .muchos header{padding-bottom:4mm} .muchos header img{width:22mm;height:22mm}
-    @media screen{body{background:#e6ecf1;padding:14px} .hoja{margin:0 auto 14px;box-shadow:0 1px 6px rgba(20,50,80,.25);position:relative} }
+    @media screen{body{background:#e6ecf1;padding:14px} .hoja{zoom:var(--z,1);margin:0 auto 14px;box-shadow:0 1px 6px rgba(20,50,80,.25);position:relative} }
     @media print{.hoja{position:relative}}`;
   // c: {id, fecha, nro_afiliado, afiliado, direccion, horario, items}. Sin id sale como vista previa.
   function hoja(c, copia, base){
