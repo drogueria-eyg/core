@@ -1098,12 +1098,20 @@ async function cargar(){
       // Presupuestos abiertos del comercial (draft=borrador/carrito web · sent=enviado o pedido web cerrado sin confirmar).
       rpc("sale.order","search_read",[[["user_id","=",ST.userId],["state","in",["draft","sent"]]]],{fields:["id","name","partner_id","amount_total","amount_untaxed","create_date","write_date","website_id","order_line","state","is_abandoned_cart","cart_quantity","tag_ids"],order:"write_date desc",limit:0}).catch(()=>[])
     ]);
-    // aplicar bóveda: los contactos archivados salen de la cartera (los revisa la gerencia)
-    { const seen=new Set(), bov=new Set();
+    // aplicar bóveda: los contactos archivados salen de la cartera (los revisa la gerencia),
+    // pero los guardamos en ST.boveda para la sección "Archivados" (con botón para traerlos de vuelta).
+    { const seen=new Set(), bov=new Map();
       (bovMsgs||[]).sort((a,b)=>(b.date||"").localeCompare(a.date||"")).forEach(m=>{
         if(seen.has(m.res_id)) return; seen.add(m.res_id);
-        if(/salir/i.test((m.body||"").replace(/<[^>]+>/g," "))) return; bov.add(m.res_id); });
-      if(bov.size) ST.contactos=ST.contactos.filter(c=>!bov.has(c.id)); }
+        const body=(m.body||"").replace(/<[^>]+>/g," ").replace(/&nbsp;/g," ");
+        if(/salir/i.test(body)) return;
+        bov.set(m.res_id, (body.split("]").slice(1).join("]")||"").trim()); });
+      if(bov.size){
+        ST.boveda=ST.contactos.filter(c=>bov.has(c.id))
+          .map(c=>Object.assign({},c,{_bovNota:bov.get(c.id)||""}))
+          .sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+        ST.contactos=ST.contactos.filter(c=>!bov.has(c.id));
+      } else ST.boveda=[]; }
     try{ CT_TAGS=String(await rpc("ir.config_parameter","get_param",["eyg.ofertas_contado_tags"])||"").split(",").map(x=>parseInt(x,10)||0); }catch(e){}
     ST.orders={}; og.forEach(g=>{if(g.partner_id)ST.orders[g.partner_id[0]]={ultima:g.date_order,pedidos:g.__count,total:g.amount_total};});
     // Historial de pedidos (190 d) = fuente única de la vista de pedidos y de las métricas.
@@ -2606,7 +2614,8 @@ function render(){
       <div class="chip ${ST.filtro==='sintel'?'on':''}" onclick="setF('sintel')" style="${sinTelN?'':'opacity:.5'}">📞 Sin teléfono${sinTelN?' ('+sinTelN+')':''}</div>
       <div class="chip ${ST.filtro==='pend'?'on':''}" onclick="setF('pend')" style="${incompletas?'':'opacity:.5'}">Ficha incompleta${incompletas?' ('+incompletas+')':''}</div>
     </div>
-    <div id="lista" class="clist"></div>`;
+    <div id="lista" class="clist"></div>
+    ${bovedaSectionHTML()}`;
   actualizarControlCenter(nv, sd, externo);
   lista();
   if(MODO_LIDER) ldRender();   // re-dibuja el gráfico tras cada repintado (usa el estado LD ya cargado)
@@ -4580,11 +4589,44 @@ function pedirArchivar(id){
 }
 async function archivarBoveda(id){
   const nota=(document.getElementById("arch_nota")?document.getElementById("arch_nota").value:"").trim();
+  const _prevArch=(ST.contactos||[]).find(c=>c.id===id);
   try{
     await rpc("res.partner","message_post",[[id]],{body:`🔒 ${BOV_TAG} ${nota}`,message_type:"comment"});
     ST.contactos=ST.contactos.filter(c=>c.id!==id);
+    const _c=_prevArch&&Object.assign({},_prevArch,{_bovNota:nota}); if(_c){ ST.boveda=(ST.boveda||[]); ST.boveda.push(_c); ST.boveda.sort((a,b)=>(a.name||"").localeCompare(b.name||"")); }
     cerrar(); toast("🔒 Archivado — lo revisa la gerencia"); render();
   }catch(e){ toast("⚠ No se pudo archivar: "+(e.message||e)); }
+}
+/* Sección "Archivados": los contactos en bóveda del comercial. Antes desaparecían en silencio
+   (el panel los escondía pero el buscador de venta igual los dejaba vender → confusión). Ahora
+   se ven acá, plegados, con un botón para traerlos de vuelta a la cartera. */
+function bovedaSectionHTML(){
+  const b=(ST.boveda||[]); if(!b.length) return "";
+  const rows=b.map(c=>{
+    const loc=[c.city, c.state_id&&c.state_id[1]].filter(Boolean).join(", ");
+    const nota=c._bovNota?`<div style="font-size:11.5px;color:var(--gris2);margin-top:2px">📝 ${esc(c._bovNota)}</div>`:"";
+    return `<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);margin-top:7px">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:700;font-size:13.5px">${esc(c.name||"—")}</div>
+        ${loc?`<div style="font-size:11.5px;color:var(--gris)">${esc(loc)}</div>`:""}${nota}
+      </div>
+      <button onclick="traerDeBoveda(${c.id})" style="flex:0 0 auto;border:1px solid var(--teal);background:transparent;color:var(--teal);font-weight:700;font-size:12.5px;padding:8px 12px;border-radius:9px;cursor:pointer">🔓 Traer de vuelta</button>
+    </div>`;
+  }).join("");
+  return `<details style="margin-top:16px;border:1px dashed var(--line);border-radius:12px;padding:10px 12px">
+    <summary style="cursor:pointer;font-weight:800;font-size:14px;color:var(--gris)">🗄️ Archivados <span style="background:var(--line);color:var(--gris);border-radius:20px;padding:1px 9px;font-size:12px;font-weight:700">${b.length}</span></summary>
+    <div style="font-size:12px;color:var(--gris2);margin:8px 0 2px">Contactos que alguien archivó (vos, un líder o la gerencia). Salen de tu cartera y no cuentan para tus fichas, pero <b>les podés seguir vendiendo</b>. Si volvés a necesitar alguno, traélo de vuelta.</div>
+    ${rows}
+  </details>`;
+}
+async function traerDeBoveda(id){
+  try{
+    await rpc("res.partner","message_post",[[id]],{body:`🔓 ${BOV_TAG} salir · traído de vuelta por el comercial`,message_type:"comment"});
+    const c=(ST.boveda||[]).find(x=>x.id===id);
+    ST.boveda=(ST.boveda||[]).filter(x=>x.id!==id);
+    if(c){ const cc=Object.assign({},c); delete cc._bovNota; ST.contactos.push(cc); }
+    toast("🔓 Traído de vuelta a tus contactos"); render();
+  }catch(e){ toast("⚠ No se pudo: "+(e.message||e)); }
 }
 document.addEventListener("keydown",e=>{if(e.key==="Escape")cerrar();});
 
