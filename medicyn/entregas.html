@@ -8,7 +8,7 @@
 <meta name="robots" content="noindex, nofollow">
 <style>
   /* Entregas del mes (Diego, 28/12/26): todo lo autorizado y vigente que falta entregar. Por medicamento se
-     marca si ingresó, qué día ingresa o si no ingresa; de ahí sale el día de entrega de cada afiliado (el hábil
+     ve si está en stock (sale solo de Odoo), o se marca qué día ingresa o si no ingresa; de ahí sale el día de entrega de cada afiliado (el hábil
      siguiente, dentro del mes y con la autorización vigente) y es lo que informa Medy. La cuenta de las fechas
      está en la base (medicyn__entregas, medicyn-entregas.sql); el stock y las compras, en vivo de Odoo. */
   *{box-sizing:border-box}
@@ -124,27 +124,31 @@ async function cargar(){
   S.error = "";
   try {
     const d = await rpc("medicyn_entregas_lista");
-    S.filas = d.filas; S.marcas = d.marcas; S.precios = d.precios; S.hoy = d.hoy; S.ultimo = d.ultimo_ingreso;
+    S.filas = d.filas; S.marcas = d.marcas; S.precios = d.precios; S.hoy = d.hoy; S.ultimo = d.ultimo_ingreso; S.enStock = d.stock || {}; S.stockHora = d.stock_hora;
   } catch (e) { S.error = e.message; }
   S.cargando = false; pintar();
 }
-// Stock y compras en camino de nuestra marca (y su ficha gemela de Odoo, "T/A" o "DUP"). Llega después: la lista no espera.
-async function leerStock(){
+// El stock (el de Odoo, que se guarda en la base y es el mismo que usa Medy) y las compras en camino de nuestra marca
+// y su ficha gemela ("T/A" o "DUP"). Llega después: la lista no espera.
+async function leerStock(ahora){
+  sb().functions.invoke("medicyn-wsp", {body: {accion: "stock", tel: "0", ahora: !!ahora}}).then(async ({data, error}) => {
+    if (error || !data || !data.ok) toast("No se pudo actualizar el stock desde Odoo: se ve el último leído.", true);
+    await cargar();
+  });
   try {
     const prods = S.prods = await rpc("medicyn_compras_productos") || [];
     const mias = new Set(S.filas.map(f => f.catalogo_id).filter(Boolean)); S.gem = {};
     prods.forEach(p => { if (p.gemela_de && mias.has(+p.gemela_de)) (S.gem[+p.gemela_de] = S.gem[+p.gemela_de] || new Set()).add(+p.id); });
     Object.assign(S, await MEDYCIN.stock([...new Set([...mias, ...Object.values(S.gem).flatMap(x => [...x])])]));
-    S.stockHora = Date.now(); pintar();
+    pintar();
   } catch (e) { toast("No se pudo leer el stock de Odoo: " + e.message, true); }
 }
 const idsDe = id => id ? [id, ...(S.gem[id] || [])] : [];
-const stockDe = id => idsDe(id).reduce((a, i) => a + Math.max(0, (S.stk[i] || {}).disp || 0), 0);
 const caminoDe = id => idsDe(id).flatMap(i => S.camino[i] || []);
 
 /* ---------- lo que se ve ---------- */
 const SIT = {
-  sin_fecha: ["Sin fecha", "cgris"], con_fecha: ["Con fecha", "c100"], listo: ["Ingresó", "cok"], entregado: ["Entregado", "cok"],
+  sin_fecha: ["Sin fecha", "cgris"], con_fecha: ["Con fecha", "c100"], listo: ["En stock", "cok"], entregado: ["Entregado", "cok"],
   no_ingresa: ["No ingresa", "cbad"], atrasado: ["Pasó la fecha y no se marcó", "cbad"], no_alcanza: ["No alcanza para este afiliado", "cwarn"],
   fuera_de_mes: ["Se entregaría el mes que viene", "cbad"], vence_antes: ["Vence antes de la entrega", "cbad"]};
 const PROBLEMA = ["atrasado", "no_alcanza", "fuera_de_mes", "vence_antes", "no_ingresa"];
@@ -156,11 +160,11 @@ function porMedicamento(){
     const ent = pend.map(f => f.entrega).filter(Boolean).sort();
     return Object.assign(M, {pend, cajas: pend.reduce((a, f) => a + f.cajas, 0), pedidos: pend.filter(f => f.pedido_id).length,
       vence: pend.map(f => f.hasta).filter(Boolean).sort()[0] || null, marca: S.marcas[M.clave] || null, entrega: ent[0] || null,
-      problemas: pend.filter(f => PROBLEMA.includes(f.situacion)).length, stock: stockDe(M.cat), camino: caminoDe(M.cat)});
+      problemas: pend.filter(f => PROBLEMA.includes(f.situacion)).length, stock: +S.enStock[M.clave] || 0, auto: pend.filter(f => f.estado === "stock").length, camino: caminoDe(M.cat)});
   }).filter(M => M.pend.length);
 }
 // Un medicamento puede estar en dos: con fecha, y para revisar por el afiliado que no llega a recibirlo.
-const es = (M, k) => k === "problema" ? M.problemas > 0 : k === "sin_fecha" ? !M.marca : k === "listo" ? !!M.marca && M.marca.estado === "ingreso" : !!M.marca && M.marca.estado === "fecha";
+const es = (M, k) => k === "problema" ? M.problemas > 0 : k === "sin_fecha" ? M.pend.some(f => f.situacion === "sin_fecha") : M.pend.some(f => k === "listo" ? f.estado === "stock" || f.estado === "ingreso" : f.estado === "fecha");
 const coincide = (t, q) => q.split(/\s+/).every(p => t.includes(p));
 function visibles(todos){
   const q = sinAcento(S.busca).trim();
@@ -173,16 +177,16 @@ const fechaMin = () => S.hoy, fechaMax = () => S.ultimo || S.hoy;
 function filaMed(M){
   const k = esc(M.clave), e = M.marca, ab = S.abiertos.has(M.clave);
   const oc = M.camino.filter(c => c.llega).sort((a, b) => a.llega.localeCompare(b.llega))[0], llega = oc && oc.llega.slice(0, 10);
-  const usar = llega && !e && llega >= S.hoy && S.ultimo && llega <= S.ultimo ? ` · <button class="enl" type="button" data-a="fecha" data-f="${llega}">usar ${corta(llega)}</button>` : "";
+  const todo = M.auto === M.pend.length, usar = llega && !e && !todo && llega >= S.hoy && S.ultimo && llega <= S.ultimo ? ` · <button class="enl" type="button" data-a="fecha" data-f="${llega}">usar ${corta(llega)}</button>` : "";
   return `<tr data-k="${k}" class="${S.sel.has(M.clave) ? "sel" : ""}"><td><input type="checkbox" data-a="sel" ${S.sel.has(M.clave) ? "checked" : ""} aria-label="Elegir"></td>
     <td><b>${esc(M.pres)}</b><small>${M.prod ? "entregamos " + esc(M.prod) : `autorizado como ${esc(M.producto)} · <span class="chip cbad">sin nuestra marca</span>`} · <button class="enl" type="button" data-a="otro">${M.prod ? "es otro producto" : "elegir producto"}</button></small></td>
     <td class="n"><b>${M.cajas}</b></td>
     <td><button class="enl" type="button" data-a="ver">${M.pend.length} ${M.pend.length == 1 ? "afiliado" : "afiliados"} ${ab ? "▴" : "▾"}</button>${M.pedidos ? `<small><span class="chip c40">${M.pedidos} ya ${M.pedidos == 1 ? "lo pidió" : "lo pidieron"}</span></small>` : ""}</td>
     <td class="hora">${corta(M.vence) || "—"}</td>
     <td>${!S.stockHora ? '<small>leyendo…</small>' : `<span class="chip ${M.stock >= M.cajas ? "cok" : M.stock ? "cwarn" : "cgris"}">${M.stock >= M.cajas ? "alcanza: " : ""}${M.stock}</span>${oc ? `<small>${M.camino.reduce((a, c) => a + c.n, 0)} en camino${llega ? `, ${llega < S.hoy ? "debía llegar" : "llega"} el ${corta(llega)}` : ""}${usar}</small>` : ""}`}</td>
-    <td><div class="ing"><button class="mini ${e && e.estado === "ingreso" ? "ok" : ""}" type="button" data-a="ingreso">${e && e.estado === "ingreso" ? "✓ Ingresó " + corta(e.fecha) : "Ingresó"}</button>
+    <td>${todo ? '<div class="ing"><span class="chip cok">✓ En stock</span><button class="enl" type="button" data-a="no">no entregar</button></div>' : `${M.auto ? `<small><span class="chip cok">✓ En stock para ${M.auto} de ${M.pend.length}</span> el resto:</small>` : ""}<div class="ing"><button class="mini ${e && e.estado === "ingreso" ? "ok" : ""}" type="button" data-a="ingreso" title="Sólo si ya llegó y todavía no está cargado en Odoo: lo cargado se marca solo">${e && e.estado === "ingreso" ? "✓ En stock " + corta(e.fecha) : "En stock"}</button>
       <input type="date" data-a="dia" class="${e && e.estado === "fecha" ? "on" : ""}" value="${e && e.estado === "fecha" ? e.fecha : ""}" min="${fechaMin()}" max="${fechaMax()}" ${S.ultimo ? "" : "disabled"} title="Día en que ingresa">
-      <button class="mini ${e && e.estado === "no" ? "no" : ""}" type="button" data-a="no">No ingresa</button>${e ? '<button class="enl" type="button" data-a="borrar">borrar</button>' : ""}</div></td>
+      <button class="mini ${e && e.estado === "no" ? "no" : ""}" type="button" data-a="no">No ingresa</button>${e ? '<button class="enl" type="button" data-a="borrar">borrar</button>' : ""}</div>`}</td>
     <td>${M.entrega ? `<b>${diaCorto(M.entrega)}</b>` : "—"}${M.problemas ? `<small><span class="chip cbad">${M.problemas} sin entrega: ver</span></small>` : ""}</td></tr>
     ${ab ? `<tr class="det" data-k="${k}"><td colspan="8">${e && e.estado !== "no" ? `<div class="ing" style="margin-bottom:6px">Cajas que ingresan <input type="number" min="1" style="width:74px" data-a="cajas" value="${e.cajas || ""}" placeholder="${M.cajas}"> de ${M.cajas}. Si son menos, van primero los que ya pidieron y después los que vencen antes.</div>` : ""}
       <table><thead><tr><th>Afiliado</th><th class="n">Cajas</th><th>Vence</th><th>Situación</th><th>Se entrega</th><th></th></tr></thead><tbody>${M.filas.slice().sort((a, b) => (+!!b.pedido_id - +!!a.pedido_id) || String(a.hasta || "9").localeCompare(String(b.hasta || "9"))).map(f => `<tr data-n="${esc(f.nro)}"><td>${esc(f.nombre)} <small style="display:inline">n.º ${esc(f.nro)}</small> ${f.pedido_id ? '<span class="chip c40">ya pidió</span>' : ""}</td><td class="n">${f.cajas}</td><td>${corta(f.hasta) || "—"}</td><td>${sitChip(f)}</td><td>${f.entrega ? `<b>${diaCorto(f.entrega)}</b>` : f.entregado ? "el " + corta(f.entregado) : "—"}</td><td>${botEntregado(f)}</td></tr>`).join("")}</tbody></table></td></tr>` : ""}`;
@@ -225,21 +229,19 @@ function pintar(){
   const foco = document.activeElement && document.activeElement.id === "busca" ? document.activeElement.selectionStart : null;
   const todos = porMedicamento(), lista = visibles(todos), n = k => todos.filter(M => es(M, k)).length;
   const mes = S.hoy ? MESES[+S.hoy.slice(5, 7) - 1] : "", afs = S.vista === "af" ? afiliados() : [];
-  const hayStock = todos.filter(M => !M.marca && S.stockHora && M.cat && M.stock >= M.cajas);
   const tj = (k, num, t) => `<button type="button" class="tj ${S.estado === k ? "on" : ""}" data-estado="${k}"><b>${num}</b><small>${t}</small></button>`;
   app.innerHTML = `
-    <div class="cab"><div><h1>Entregas de ${mes}</h1><div class="sub">Lo autorizado y vigente que falta entregar. Se entrega el día hábil siguiente al ingreso, dentro del mes y antes de que venza la autorización.
+    <div class="cab"><div><h1>Entregas de ${mes}</h1><div class="sub">Lo autorizado y vigente que falta entregar. Lo que hay en stock se marca solo${S.stockHora ? ` (leído de Odoo a las ${new Date(S.stockHora).toLocaleTimeString("es-AR", {hour: "2-digit", minute: "2-digit"})})` : ""}; para lo demás, poné el día en que ingresa. Se entrega el día hábil siguiente, dentro del mes y antes de que venza la autorización.
       <b>${S.ultimo ? `Lo último que puede ingresar este mes es el ${diaCorto(S.ultimo)}.` : `Este mes ya no quedan fechas de entrega: lo que ingrese ahora se marca en ${MESES[(+S.hoy.slice(5, 7)) % 12]}.`}</b></div></div>
       <span class="esp"></span><button class="btn" type="button" data-a="actualizar">Actualizar</button></div>
     ${S.error ? `<div class="error">${esc(S.error)}</div>` : ""}
-    <div class="tarjetas">${tj("", todos.length, `medicamentos por entregar a ${new Set(todos.flatMap(M => M.pend.map(f => f.nro))).size} afiliados`)}${tj("sin_fecha", n("sin_fecha"), "sin definir el ingreso")}${tj("con_fecha", n("con_fecha"), "con fecha de ingreso")}${tj("listo", n("listo"), "ingresaron: para entregar")}${tj("problema", n("problema"), "para revisar: algún afiliado se queda sin entrega")}</div>
+    <div class="tarjetas">${tj("", todos.length, `medicamentos por entregar a ${new Set(todos.flatMap(M => M.pend.map(f => f.nro))).size} afiliados`)}${tj("sin_fecha", n("sin_fecha"), "sin stock ni fecha de ingreso")}${tj("con_fecha", n("con_fecha"), "con fecha de ingreso")}${tj("listo", n("listo"), "en stock: para entregar")}${tj("problema", n("problema"), "para revisar: algún afiliado se queda sin entrega")}</div>
     <div class="barra"><div class="tabs" style="margin:0">${[["med", "Por medicamento"], ["af", "Por afiliado"]].map(([k, t]) => `<button type="button" class="${S.vista === k ? "on" : ""}" data-vista="${k}">${t}</button>`).join("")}</div>
       <input type="search" id="busca" placeholder="Buscar medicamento, marca, afiliado o n.º" value="${esc(S.busca)}">
       <label class="hora"><input type="checkbox" id="soloped" ${S.soloPedido ? "checked" : ""}> Sólo los que ya pidieron</label></div>
     ${S.vista === "med" ? `
-      ${S.sel.size ? `<div class="masa"><b>${S.sel.size} ${S.sel.size == 1 ? "elegido" : "elegidos"}</b> Ingresan el <input type="date" id="mdia" min="${fechaMin()}" max="${fechaMax()}" ${S.ultimo ? "" : "disabled"}><button class="mini" type="button" data-m="fecha">Poner fecha</button><button class="mini" type="button" data-m="ingreso">Ingresaron hoy</button><button class="mini" type="button" data-m="no">No ingresan</button><span class="esp"></span><button class="enl" type="button" data-m="nada">quitar selección</button></div>` : ""}
-      ${hayStock.length ? `<div class="nota">📦 ${hayStock.length} ${hayStock.length == 1 ? "medicamento tiene" : "medicamentos tienen"} stock para todos los afiliados y todavía no ${hayStock.length == 1 ? "está marcado" : "están marcados"}. <button class="enl" type="button" data-a="constock">Marcarlos como ingresados</button></div>` : ""}
-      <div class="caja" style="overflow-x:auto"><table><thead><tr><th></th><th>Medicamento</th><th class="n">Cajas</th><th>Para</th><th>Vence</th><th>Stock</th><th>Ingreso</th><th>Se entrega</th></tr></thead><tbody>${lista.slice(0, S.tope).map(filaMed).join("") || '<tr><td colspan="8">No hay nada con ese filtro.</td></tr>'}</tbody></table>
+      ${S.sel.size ? `<div class="masa"><b>${S.sel.size} ${S.sel.size == 1 ? "elegido" : "elegidos"}</b> Ingresan el <input type="date" id="mdia" min="${fechaMin()}" max="${fechaMax()}" ${S.ultimo ? "" : "disabled"}><button class="mini" type="button" data-m="fecha">Poner fecha</button><button class="mini" type="button" data-m="ingreso">En stock</button><button class="mini" type="button" data-m="no">No ingresan</button><span class="esp"></span><button class="enl" type="button" data-m="nada">quitar selección</button></div>` : ""}
+      <div class="caja" style="overflow-x:auto"><table><thead><tr><th></th><th>Medicamento</th><th class="n">Cajas</th><th>Para</th><th>Vence</th><th>Stock</th><th>Estado</th><th>Se entrega</th></tr></thead><tbody>${lista.slice(0, S.tope).map(filaMed).join("") || '<tr><td colspan="8">No hay nada con ese filtro.</td></tr>'}</tbody></table>
       ${lista.length > S.tope ? `<p><button class="btn" type="button" data-a="mas">Ver los ${lista.length - S.tope} restantes</button></p>` : ""}</div>`
     : `${afs.slice(0, S.tope).map(tarjetaAf).join("") || "<p>No hay nada con ese filtro.</p>"}${afs.length > S.tope ? `<p><button class="btn" type="button" data-a="mas">Ver los ${afs.length - S.tope} restantes</button></p>` : ""}`}`;
   if (foco !== null) { const b = document.getElementById("busca"); b.focus(); b.setSelectionRange(foco, foco); }
@@ -270,7 +272,7 @@ app.addEventListener("click", async e => {
   }
   const m = S.marcas[k];
   switch (d.a) {
-    case "actualizar": await cargar(); return leerStock();
+    case "actualizar": await cargar(); return leerStock(true);
     case "mas": S.tope = 9999; return pintar();
     case "ver": S.abiertos.has(k) ? S.abiertos.delete(k) : S.abiertos.add(k); return pintar();
     case "ingreso": return marcar([k], m && m.estado === "ingreso" ? null : "ingreso", null, m && m.cajas);
@@ -286,10 +288,6 @@ app.addEventListener("click", async e => {
       const nro = nroDe(e), fs = S.filas.filter(f => f.nro === nro && !f.entregado);
       if (await preguntar("Entregado todo", `Se marca como entregado lo que le falta a ${fs[0].nombre}: ${fs.map(f => f.pres).join(", ")}.`, "Marcar entregado")) await entregar(nro, fs.map(f => f.clave), true);
       return;
-    }
-    case "constock": {
-      const l = porMedicamento().filter(M => !M.marca && M.cat && M.stock >= M.cajas);
-      if (await preguntar("Marcar como ingresados", `${l.length} medicamentos que tienen stock disponible para todos: ${l.slice(0, 12).map(M => M.pres).join(", ")}${l.length > 12 ? "…" : ""}. Medy les va a dar fecha de entrega a los afiliados que pregunten.`, "Marcar")) await marcar(l.map(M => M.clave), "ingreso");
     }
   }
 });
@@ -307,14 +305,14 @@ app.addEventListener("input", e => { if (e.target.id === "busca") { S.busca = e.
 async function otroProducto(k){
   const M = porMedicamento().find(x => x.clave === k); if (!M) return;
   const d = document.createElement("div"); d.className = "modal"; document.body.appendChild(d);
-  let lista = null, hallados = null, q = "", ingreso = !M.marca || M.marca.estado === "ingreso", stk = {}, ocupado = false;
+  let lista = null, hallados = null, q = "", ingreso = false, stk = {}, ocupado = false;
   const u = p => p.unidades ? "x" + p.unidades : "", autorizado = [...new Set(M.pend.map(f => f.producto))].join(" / ");
   const fila = (p, fuera) => `<tr><td><b>${esc(p.nombre)}</b><small>${esc([p.codigo, p.lab, u(p)].filter(Boolean).join(" · "))}</small></td>
     <td class="n">${stk[p.id] ? `<span class="chip ${stk[p.id].disp > 0 ? "cok" : "cgris"}">${stk[p.id].disp}</span>` : "—"}</td>
     <td class="n">${+p.id === +M.cat ? '<span class="chip cok">el de ahora</span>' : `<button class="mini" type="button" data-id="${p.id}" ${fuera ? 'data-fuera="1"' : ""} ${ocupado ? "disabled" : ""}>Elegir</button>`}</td></tr>`;
   const dib = () => {
     d.innerHTML = `<div class="caja-m ancha"><h3>¿Qué producto es?</h3><p style="margin:0 0 8px">${esc(M.pres)} <small style="color:var(--gris)">· autorizado como ${esc(autorizado)}</small></p>
-      <label style="font-size:13.5px"><input type="checkbox" id="oi" ${ingreso ? "checked" : ""}> Marcar también que ya ingresó</label>
+      <label style="font-size:13.5px"><input type="checkbox" id="oi" ${ingreso ? "checked" : ""}> Ya llegó pero todavía no está cargado en Odoo: marcarlo «En stock» igual</label>
       <div style="max-height:52vh;overflow:auto;margin:10px 0"><table><thead><tr><th>Misma droga, concentración y forma</th><th class="n">Stock</th><th></th></tr></thead><tbody>${lista ? lista.map(p => fila(p)).join("") || '<tr><td colspan="3">No hay otro producto igual en el catálogo.</td></tr>' : '<tr><td colspan="3">Buscando…</td></tr>'}</tbody>
       ${hallados ? `<thead><tr><th colspan="3" style="padding-top:14px">Encontrados en el catálogo: controlá que sea la misma droga, concentración y forma</th></tr></thead><tbody>${hallados.map(p => fila(p, true)).join("") || '<tr><td colspan="3">No se encontró.</td></tr>'}</tbody>` : ""}</table></div>
       <div style="display:flex;gap:8px"><input type="search" id="oq" value="${esc(q)}" placeholder="¿No está? Buscalo por nombre o código" style="flex:1;border:1px solid var(--linea);border-radius:8px;padding:7px 10px;font-size:13.5px"><button class="btn" type="button" data-r="buscar">Buscar</button></div>
@@ -341,7 +339,7 @@ async function otroProducto(k){
       await rpc("medicyn_ofrecer_lote", {p: [{clave: M.clave, texto: M.pres, catalogo_id: +p.id, nota: "Elegido a mano en Entregas"}], p_pisar: true});
       const e0 = M.marca;
       if (ingreso && !(e0 && e0.estado === "ingreso")) await rpc("medicyn_ingreso_marcar", {p_claves: [M.clave], p_estado: "ingreso", p_fecha: null, p_cajas: e0 && e0.cajas || null});
-      d.remove(); await cargar(); toast(`Listo: se entrega ${p.nombre}${ingreso ? ", y quedó marcado que ingresó" : ""}.`); leerStock();
+      d.remove(); await cargar(); toast(`Listo: se entrega ${p.nombre}${ingreso ? " y quedó en stock" : ""}.`); leerStock(true);
     } catch (x) { ocupado = false; dib(); toast(x.message, true); await cargar(); }
   });
   dib();
